@@ -7,23 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - 2026-11-29
 
-> **Release Channel:** Stable (Windows Native Edition)  
-> **Target Platform:** Windows 10/11 (64-bit NSIS `.exe` & `.msi`)  
-> **Note:** Build Linux sementara dinonaktifkan dari CI/CD untuk perombakan arsitektur agar setara dengan versi Windows.
+> **Release Channel:** Stable (Windows & Linux Rust + Tauri v2 Edition)  
+> **Target Platform:** Windows 10/11 (`.exe` NSIS & `.msi`) & Linux x86_64 (`.AppImage`, `.deb`, `.rpm`)  
+> **Architecture:** 100% Rust + Tauri v2 Unified Codebase (WebView2 di Windows, WebKitGTK 4.1 di Linux)
 
 ### 🌟 Ringkasan Utama
 
-* **Engine Ultra-Ringan & Responsif (Rust + Tauri v2 + Edge WebView2):**
-  * Menggunakan runtime WebView2 bawaan Windows tanpa mempaketkan Chromium/Electron tambahan.
-  * Dukungan Zoom native WebView2 (`SetZoomFactor`), *Reduced Motion* bersih tanpa getaran daftar pesan saat membuka chat, serta *graceful exit* cepat dari tray.
-* **Notifikasi & Panggilan Native Windows (WinRT Action Center):**
+* **Engine Ultra-Ringan & Responsif (Rust + Tauri v2):**
+  * **Windows:** Edge WebView2 bawaan sistem tanpa bundling Chromium/Electron (~5 MB biner).
+  * **Linux:** WebKitGTK 4.1 native (~7.2 MB biner) menggantikan PyQt6/PyInstaller (~225 MB) dengan paritas fitur 1:1 dan performa memori ringan.
+  * Dukungan Zoom native (`SetZoomFactor` / `set_zoom`), *Reduced Motion* bersih tanpa getaran daftar pesan saat membuka chat, serta *graceful exit* cepat dari tray.
+* **Notifikasi & Panggilan Native (WinRT Action Center & Linux D-Bus `org.freedesktop.Notifications`):**
   * Hook real-time langsung ke event pesan internal WhatsApp Web (`WAWebMsgCollection` & `WAWebChatCollection`) tanpa delay suara, bebas teks ikon SVG (`wds-ic-*`), serta mengabaikan pembaruan Status (`@broadcast`) dan Saluran (`@newsletter`).
-  * **Balas Cepat (Quick Reply)** akurat sekali kirim per kontak dengan verifikasi header obrolan, plus deduplikasi lintas jalur agar tidak muncul ganda saat membuka chat.
-  * Toast panggilan masuk native (`Scenario::IncomingCall`) dengan nama penelepon asli serta tombol Jawab/Tolak, dan badge angka pesan belum terbaca real-time pada ikon taskbar.
+  * **Balas Cepat (Quick Reply)** akurat sekali kirim per kontak dengan verifikasi header obrolan (WinRT inline input di Windows & D-Bus `NotificationReplied` di Linux), plus deduplikasi lintas jalur agar tidak muncul ganda saat membuka chat.
+  * Notifikasi panggilan masuk native (WinRT `Scenario::IncomingCall` di Windows & D-Bus Critical Urgency di Linux) dengan nama penelepon asli serta tombol Jawab/Tolak, dan badge angka pesan belum terbaca real-time.
 * **Manajemen Unduhan & Modal Simpan:**
-  * Kotak modal unduhan klasik (`Unduh Berkas`) dengan pilihan **Simpan Sebagai...** (dialog native Windows `IFileSaveDialog`) dan **Buka Langsung** tanpa keluar dari ruang chat atau membuat halaman freeze, diikuti notifikasi **Berkas Tersimpan** (`Buka Berkas` / `Buka Folder`).
+  * Kotak modal unduhan klasik (`Unduh Berkas`) dengan pilihan **Simpan Sebagai...** (`IFileSaveDialog` di Windows / `gtk::FileChooserNative` di Linux) dan **Buka Langsung** tanpa keluar dari ruang chat atau membuat halaman freeze, diikuti notifikasi **Berkas Tersimpan** (`Buka Berkas` / `Buka Folder`).
 * **Privasi, Kunci Layar, Panel Resizable & Auto-Update (`Ctrl+H`):**
-  * Panel Pengaturan terpadu (`Ctrl+H` / ikon perisai di header / System Tray) untuk Blur Privasi (`Alt+Z`, termasuk teks kolom ketik tetap ter-blur saat mengetik), Kunci Layar PBKDF2 SHA-256 (`Alt+X`), Compact Chat List (`Ctrl+Alt+C`), dan lebar panel chat kiri yang dapat digeser bebas dan persisten.
+  * Panel Pengaturan terpadu (`Ctrl+H` / ikon perisai di header / System Tray) untuk Blur Privasi (`Alt+Z`, termasuk teks kolom ketik tetap ter-blur saat mengetik), Kunci Layar PBKDF2 SHA-256 (`Alt+X`), Compact Chat List (`Ctrl+Alt+C`), Autostart (`HKCU Run` di Windows / `~/.config/autostart/walite.desktop` di Linux), dan lebar panel chat kiri yang dapat digeser bebas dan persisten.
   * Pemeriksa rilis & **Auto-Update** GitHub Releases yang dapat dinyalakan/dimatikan langsung lewat `Ctrl+H`.
   * Menghilangkan white flash saat startup dengan mengaplikasikan warna tema dark WhatsApp `#111b21` sejak frame pertama render engine.
 

@@ -3962,7 +3962,9 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -4302,6 +4304,8 @@ dependencies = [
 name = "walite"
 version = "0.2.0"
 dependencies = [
+ "futures-lite",
+ "gtk",
  "serde",
  "serde_json",
  "tauri",
@@ -4315,6 +4319,7 @@ dependencies = [
  "windows 0.62.2",
  "winreg 0.52.0",
  "winrt-toast-reborn",
+ "zbus 6.3.0",
 ]
 
 [[package]]
@@ -5222,6 +5227,8 @@ dependencies = [
  "serde",
  "serde_repr",
  "socket2",
+ "tokio",
+ "tracing",
  "uds_windows",
  "uuid",
  "windows-sys 0.61.2",
@@ -5368,6 +5375,7 @@ dependencies = [
  "futures-io",
  "rustix",
  "socket2",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 

@@ -11,9 +11,9 @@ on:
         type: boolean
         default: true
       build_linux:
-        description: 'Restore/Build Legacy Linux (PyQt6 AppImage)'
+        description: 'Build Linux (Rust + Tauri v2)'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write
@@ -66,88 +66,60 @@ jobs:
           prerelease: false
 
   build-linux:
-    name: Build Linux (Legacy v0.2.0)
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.build_linux }}
+    name: Build Linux (Tauri v2 + WebKitGTK)
+    needs: build-windows
+    if: ${{ !cancelled() && (github.event_name != 'workflow_dispatch' || inputs.build_linux) }}
     runs-on: ubuntu-22.04
     steps:
-      - name: Checkout legacy Linux source (9a0be1a)
+      - name: Checkout repository
         uses: actions/checkout@v4
-        with:
-          ref: 9a0be1a8c984b07ff46b3f672e62d617c632d16f
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
         with:
-          python-version: '3.11'
+          node-version: 22
+          cache: 'npm'
 
-      - name: Install Linux build dependencies
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libegl1 libgl1 libxkbcommon-x11-0 libdbus-1-3 libnss3 libasound2 libfuse2 wget patchelf file desktop-file-utils
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            patchelf
 
-      - name: Install Python dependencies
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Extract Release Notes from CHANGELOG
+        id: notes
+        shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install PyQt6 PyQt6-WebEngine pyinstaller
+          node -e '
+            const fs = require("fs");
+            const changelog = fs.readFileSync("CHANGELOG.md", "utf8");
+            const match = changelog.match(/## \[[0-9.]+\][^\n]*\n([\s\S]*?)(?=\n## \[|$)/);
+            const body = match ? match[1].trim() : "See full release notes in CHANGELOG.md.";
+            const delimiter = "EOF_" + Date.now();
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `body<<${delimiter}\n${body}\n${delimiter}\n`);
+          '
 
-      - name: Bundle with PyInstaller
-        run: |
-          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
-          pyinstaller --onedir --windowed \
-            --name walite \
-            --distpath AppDir/usr/bin \
-            --add-data "src-tauri/wa-privacy-panel.js:." \
-            --add-data "src-tauri/icons/icon.png:icons" \
-            --collect-all PyQt6.QtWebEngineCore \
-            --collect-all PyQt6.QtWebEngineWidgets \
-            --collect-all PyQt6.QtDBus \
-            --collect-all PyQt6.QtNetwork \
-            src-linux/walite.py
-
-      - name: Prepare AppDir Layout & AppRun
-        run: |
-          VERSION="0.2.0"
-
-          cat << 'EOF' > AppDir/AppRun
-          #!/bin/sh
-          SELF=$(readlink -f "$0")
-          HERE=${SELF%/*}
-          export PATH="${HERE}/usr/bin/walite:${HERE}/usr/bin:${PATH}"
-          export LD_LIBRARY_PATH="${HERE}/usr/bin/walite:${LD_LIBRARY_PATH}"
-          export QTWEBENGINEPROCESS_PATH="${HERE}/usr/bin/walite/PyQt6/Qt6/libexec/QtWebEngineProcess"
-          exec "${HERE}/usr/bin/walite/walite" "$@"
-          EOF
-          chmod +x AppDir/AppRun
-
-          cp src-linux/id.my.vianto06.walite.desktop AppDir/id.my.vianto06.walite.desktop
-          sed -i 's|Exec=.*|Exec=walite|' AppDir/id.my.vianto06.walite.desktop
-          sed -i 's|Icon=.*|Icon=walite|' AppDir/id.my.vianto06.walite.desktop
-          cp AppDir/id.my.vianto06.walite.desktop AppDir/walite.desktop
-
-          cp src-tauri/icons/128x128@2x.png AppDir/walite.png
-          cp src-tauri/icons/128x128@2x.png AppDir/.DirIcon
-
-      - name: Package AppImage
-        run: |
-          VERSION="0.2.0"
-          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
-          chmod +x appimagetool
-          ./appimagetool --appimage-extract
-          ARCH=x86_64 ./squashfs-root/AppRun AppDir "WaLite_${VERSION}_amd64.AppImage"
-
-      - name: Package Portable Tarball
-        run: |
-          VERSION="0.2.0"
-          TAR_DIR="WaLite_${VERSION}_linux_x86_64"
-          mkdir -p "$TAR_DIR"
-          cp -r AppDir/usr/bin/walite/* "$TAR_DIR/"
-          cp src-linux/run.sh "$TAR_DIR/"
-          cp src-linux/id.my.vianto06.walite.desktop "$TAR_DIR/"
-          tar -czvf "WaLite_${VERSION}_linux_x86_64.tar.gz" "$TAR_DIR"
-
-      - name: Upload Legacy Linux Assets to Release v0.2.0
+      - name: Build Tauri Linux Application
+        uses: tauri-apps/tauri-action@v0
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release upload "v0.2.0" WaLite_*_amd64.AppImage WaLite_*_linux_x86_64.tar.gz --clobber
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: 'WaLite ${{ github.ref_name }}'
+          releaseBody: ${{ steps.notes.outputs.body }}
+          releaseDraft: false
+          prerelease: false
 
