@@ -4311,6 +4311,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-winrt-notification",
  "webkit2gtk",
+ "webview2-com",
+ "windows 0.62.2",
  "winreg 0.52.0",
  "winrt-toast-reborn",
 ]

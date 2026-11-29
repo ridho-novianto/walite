@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use tauri::{
-    menu::{Menu, MenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     webview::{DownloadEvent, NewWindowResponse, PermissionKind, PermissionResponse},
     Manager, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent,
@@ -12,158 +12,35 @@ use tauri::{
 
 static ALWAYS_ASK_SAVE_AS: AtomicBool = AtomicBool::new(false);
 static SHOW_DOWNLOAD_NOTIF: AtomicBool = AtomicBool::new(true);
+static OPEN_INAPP_PDF_VIEWER: AtomicBool = AtomicBool::new(false);
+static QUICK_REPLY_ENABLED: AtomicBool = AtomicBool::new(true);
+static AUTO_UPDATE_ENABLED: AtomicBool = AtomicBool::new(true);
+const CURRENT_APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 static LAST_SAVE_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LAST_CHOSEN_DOWNLOAD_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LAST_ACTION_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static LAST_REPLY_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static LAST_NOTIF_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 static IS_CALL_ACTIVE: AtomicBool = AtomicBool::new(false);
-static IS_PIP_MODE: AtomicBool = AtomicBool::new(false);
-static SAVED_NORMAL_SIZE: Mutex<Option<(f64, f64)>> = Mutex::new(None);
-static SAVED_NORMAL_POS: Mutex<Option<(i32, i32)>> = Mutex::new(None);
 static IS_QUITTING: AtomicBool = AtomicBool::new(false);
-static EXPERIMENTAL_QUICK_REPLY: AtomicBool = AtomicBool::new(false);
+static NEXT_TOAST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallState {
     Idle,
     Ringing,
     Answered,
-    Ended,
 }
 
 static CURRENT_CALL_STATE: Mutex<CallState> = Mutex::new(CallState::Idle);
-static CALL_RINGING_START: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
 const TARGET_URL: &str = "https://web.whatsapp.com";
 const BROWSER_ARGS: &str = "--disable-features=Translate,HideCursorWhileTyping,msSmartScreenProtection \
-    --disk-cache-size=125829120 \
+    --disk-cache-size=268435456 \
     --no-first-run \
     --disable-background-timer-throttling \
     --disable-renderer-backgrounding \
     --disable-backgrounding-occluded-windows";
-
-#[cfg(target_os = "windows")]
-#[repr(C)]
-#[allow(non_snake_case)]
-struct OPENFILENAMEW {
-    lStructSize: u32,
-    hwndOwner: *mut std::ffi::c_void,
-    hInstance: *mut std::ffi::c_void,
-    lpstrFilter: *const u16,
-    lpstrCustomFilter: *mut u16,
-    nMaxCustFilter: u32,
-    nFilterIndex: u32,
-    lpstrFile: *mut u16,
-    nMaxFile: u32,
-    lpstrFileTitle: *mut u16,
-    nMaxFileTitle: u32,
-    lpstrInitialDir: *const u16,
-    lpstrTitle: *const u16,
-    Flags: u32,
-    nFileOffset: u16,
-    nFileExtension: u16,
-    lpstrDefExt: *const u16,
-    lCustData: isize,
-    lpfnHook: *mut std::ffi::c_void,
-    lpTemplateName: *const u16,
-    pvReserved: *mut std::ffi::c_void,
-    dwReserved: u32,
-    FlagsEx: u32,
-}
-
-#[cfg(target_os = "windows")]
-fn show_windows_save_dialog(
-    hwnd_owner: *mut std::ffi::c_void,
-    default_dir: &std::path::Path,
-    default_filename: &str,
-) -> Option<PathBuf> {
-    use std::os::windows::ffi::OsStrExt;
-
-    #[link(name = "comdlg32")]
-    extern "system" {
-        fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
-    }
-
-    const OFN_OVERWRITEPROMPT: u32 = 0x00000002;
-    const OFN_PATHMUSTEXIST: u32 = 0x00000800;
-    const OFN_EXPLORER: u32 = 0x00080000;
-    const OFN_ENABLESIZING: u32 = 0x00800000;
-    const OFN_NOCHANGEDIR: u32 = 0x00000008;
-
-    let mut file_buf = vec![0u16; 1024];
-    let default_name_wide: Vec<u16> = std::ffi::OsStr::new(default_filename)
-        .encode_wide()
-        .collect();
-    let copy_len = default_name_wide.len().min(file_buf.len() - 1);
-    file_buf[..copy_len].copy_from_slice(&default_name_wide[..copy_len]);
-
-    let ext_opt = std::path::Path::new(default_filename)
-        .extension()
-        .and_then(|e| e.to_str());
-
-    let filter_wide = if let Some(ext) = ext_opt {
-        let part1 = format!("{} File (*.{})", ext.to_uppercase(), ext);
-        let part2 = format!("*.{}", ext);
-        let part3 = "All Files (*.*)";
-        let part4 = "*.*";
-        let mut f: Vec<u16> = Vec::new();
-        f.extend(part1.encode_utf16());
-        f.push(0);
-        f.extend(part2.encode_utf16());
-        f.push(0);
-        f.extend(part3.encode_utf16());
-        f.push(0);
-        f.extend(part4.encode_utf16());
-        f.push(0);
-        f.push(0);
-        f
-    } else {
-        let mut f: Vec<u16> = Vec::new();
-        f.extend("All Files (*.*)".encode_utf16());
-        f.push(0);
-        f.extend("*.*".encode_utf16());
-        f.push(0);
-        f.push(0);
-        f
-    };
-
-    let title = "Simpan Berkas Sebagai...\0";
-    let title_wide: Vec<u16> = title.encode_utf16().collect();
-
-    let mut init_dir_wide: Vec<u16> = default_dir.as_os_str().encode_wide().collect();
-    init_dir_wide.push(0);
-
-    let def_ext_wide: Option<Vec<u16>> = ext_opt.map(|e| {
-        let mut v: Vec<u16> = std::ffi::OsStr::new(e).encode_wide().collect();
-        v.push(0);
-        v
-    });
-
-    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
-    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
-    ofn.hwndOwner = hwnd_owner;
-    ofn.lpstrFilter = filter_wide.as_ptr();
-    ofn.nFilterIndex = 1;
-    ofn.lpstrFile = file_buf.as_mut_ptr();
-    ofn.nMaxFile = file_buf.len() as u32;
-    ofn.lpstrInitialDir = init_dir_wide.as_ptr();
-    ofn.lpstrTitle = title_wide.as_ptr();
-    ofn.lpstrDefExt = def_ext_wide.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
-    ofn.Flags = OFN_EXPLORER
-        | OFN_OVERWRITEPROMPT
-        | OFN_PATHMUSTEXIST
-        | OFN_ENABLESIZING
-        | OFN_NOCHANGEDIR;
-
-    let success = unsafe { GetSaveFileNameW(&mut ofn) };
-    if success != 0 {
-        use std::os::windows::ffi::OsStringExt;
-        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
-        let os_str = std::ffi::OsString::from_wide(&file_buf[..len]);
-        Some(PathBuf::from(os_str))
-    } else {
-        None
-    }
-}
 
 fn open_folder_and_select(path_str: &str) {
     #[cfg(target_os = "windows")]
@@ -203,46 +80,476 @@ fn open_folder_and_select(path_str: &str) {
     }
 }
 
-fn show_download_finished_toast(_app: &tauri::AppHandle, path: &std::path::Path) {
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("Berkas");
-    let path_clone = path.to_path_buf();
+#[cfg(target_os = "windows")]
+#[repr(C)]
+#[allow(non_snake_case)]
+struct OPENFILENAMEW {
+    lStructSize: u32,
+    hwndOwner: *mut std::ffi::c_void,
+    hInstance: *mut std::ffi::c_void,
+    lpstrFilter: *const u16,
+    lpstrCustomFilter: *mut u16,
+    nMaxCustFilter: u32,
+    nFilterIndex: u32,
+    lpstrFile: *mut u16,
+    nMaxFile: u32,
+    lpstrFileTitle: *mut u16,
+    nMaxFileTitle: u32,
+    lpstrInitialDir: *const u16,
+    lpstrTitle: *const u16,
+    Flags: u32,
+    nFileOffset: u16,
+    nFileExtension: u16,
+    lpstrDefExt: *const u16,
+    lCustData: isize,
+    lpfnHook: *mut std::ffi::c_void,
+    lpTemplateName: *const u16,
+    pvReserved: *mut std::ffi::c_void,
+    dwReserved: u32,
+    FlagsEx: u32,
+}
 
-    #[cfg(target_os = "windows")]
-    {
-        use tauri_winrt_notification::Toast;
-        const APP_ID: &str = "id.my.vianto06.walite";
-        let mut toast = Toast::new(APP_ID);
-        toast = toast.title("Unduhan Selesai");
-        toast = toast.text1(file_name);
-        toast = toast.add_button("Buka Berkas", "open_file");
-        toast = toast.add_button("Buka Folder", "open_folder");
+#[cfg(target_os = "windows")]
+struct ComStaGuard {
+    should_uninit: bool,
+}
 
-        let p1 = path_clone.clone();
-        toast = toast.on_activated(move |action| {
-            let path_str = p1.to_string_lossy().to_string();
-            match action.as_deref() {
-                Some("open_folder") => {
-                    open_folder_and_select(&path_str);
-                }
-                _ => {
-                    open_file_with_default_app(&path_str);
-                }
+#[cfg(target_os = "windows")]
+impl ComStaGuard {
+    fn init() -> Self {
+        use windows::Win32::System::Com::{
+            CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+        };
+        let hr = unsafe {
+            CoInitializeEx(
+                Some(std::ptr::null()),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            )
+        };
+        Self {
+            should_uninit: hr.is_ok(),
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for ComStaGuard {
+    fn drop(&mut self) {
+        if self.should_uninit {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
             }
-            Ok(())
-        });
+        }
+    }
+}
 
-        if toast.show().is_err() {
-            let p2 = path_clone.clone();
-            let mut fb = Toast::new(Toast::POWERSHELL_APP_ID);
-            fb = fb.title("Unduhan Selesai");
-            fb = fb.text1(file_name);
-            fb = fb.add_button("Buka Berkas", "open_file");
-            fb = fb.add_button("Buka Folder", "open_folder");
-            fb = fb.on_activated(move |action| {
-                let path_str = p2.to_string_lossy().to_string();
+#[cfg(target_os = "windows")]
+fn show_windows_save_dialog_modern(
+    hwnd_owner: *mut std::ffi::c_void,
+    default_dir: &std::path::Path,
+    default_filename: &str,
+) -> Option<PathBuf> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoTaskMemFree, CLSCTX_ALL,
+    };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use windows::Win32::UI::Shell::{
+        FileSaveDialog, IFileSaveDialog, IShellItem, SHCreateItemFromParsingName,
+        FOS_FORCEFILESYSTEM, FOS_NOCHANGEDIR, FOS_OVERWRITEPROMPT, FOS_PATHMUSTEXIST,
+        SIGDN_FILESYSPATH,
+    };
+
+    let _com_guard = ComStaGuard::init();
+    unsafe {
+        let dialog: IFileSaveDialog =
+            CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL).ok()?;
+        let _ = dialog.SetTitle(&HSTRING::from("Simpan Berkas Sebagai..."));
+        let _ = dialog.SetFileName(&HSTRING::from(default_filename));
+        let _ = dialog.SetOptions(
+            FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR,
+        );
+
+        let ext_opt = std::path::Path::new(default_filename)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| !e.is_empty());
+
+        if let Some(ext) = ext_opt {
+            let ext_h = HSTRING::from(ext);
+            let _ = dialog.SetDefaultExtension(&ext_h);
+            let label = HSTRING::from(format!("{} File (*.{})", ext.to_uppercase(), ext));
+            let pattern = HSTRING::from(format!("*.{}", ext));
+            let all_label = HSTRING::from("All Files (*.*)");
+            let all_pattern = HSTRING::from("*.*");
+            let specs = [
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(label.as_ptr()),
+                    pszSpec: PCWSTR(pattern.as_ptr()),
+                },
+                COMDLG_FILTERSPEC {
+                    pszName: PCWSTR(all_label.as_ptr()),
+                    pszSpec: PCWSTR(all_pattern.as_ptr()),
+                },
+            ];
+            let _ = dialog.SetFileTypes(&specs);
+        }
+
+        if default_dir.is_dir() {
+            let dir_h = HSTRING::from(default_dir.as_os_str());
+            if let Ok(folder_item) =
+                SHCreateItemFromParsingName::<_, _, IShellItem>(&dir_h, None)
+            {
+                let _ = dialog.SetFolder(&folder_item);
+            }
+        }
+
+        let owner = if hwnd_owner.is_null() {
+            None
+        } else {
+            Some(HWND(hwnd_owner))
+        };
+        if dialog.Show(owner).is_err() {
+            return None;
+        }
+        let item = dialog.GetResult().ok()?;
+        let pwstr = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        if pwstr.is_null() {
+            return None;
+        }
+        let path_str = pwstr.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(pwstr.0 as *const std::ffi::c_void));
+        if path_str.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(path_str))
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn show_windows_save_dialog(
+    hwnd_owner: *mut std::ffi::c_void,
+    default_dir: &std::path::Path,
+    default_filename: &str,
+) -> Option<PathBuf> {
+    if let Some(p) = show_windows_save_dialog_modern(hwnd_owner, default_dir, default_filename) {
+        return Some(p);
+    }
+    let _com_guard = ComStaGuard::init();
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "comdlg32")]
+    extern "system" {
+        fn GetSaveFileNameW(lpofn: *mut OPENFILENAMEW) -> i32;
+    }
+
+    const OFN_OVERWRITEPROMPT: u32 = 0x00000002;
+    const OFN_PATHMUSTEXIST: u32 = 0x00000800;
+    const OFN_EXPLORER: u32 = 0x00080000;
+    const OFN_ENABLESIZING: u32 = 0x00800000;
+    const OFN_NOCHANGEDIR: u32 = 0x00000008;
+
+    let mut file_buf = vec![0u16; 1024];
+    let default_name_wide: Vec<u16> = std::ffi::OsStr::new(default_filename).encode_wide().collect();
+    let copy_len = default_name_wide.len().min(file_buf.len() - 1);
+    file_buf[..copy_len].copy_from_slice(&default_name_wide[..copy_len]);
+
+    let ext_opt = std::path::Path::new(default_filename).extension().and_then(|e| e.to_str());
+    let filter_wide = if let Some(ext) = ext_opt {
+        let mut f: Vec<u16> = Vec::new();
+        f.extend(format!("{} File (*.{})", ext.to_uppercase(), ext).encode_utf16());
+        f.push(0);
+        f.extend(format!("*.{}", ext).encode_utf16());
+        f.push(0);
+        f.extend("All Files (*.*)".encode_utf16());
+        f.push(0);
+        f.extend("*.*".encode_utf16());
+        f.push(0);
+        f.push(0);
+        f
+    } else {
+        let mut f: Vec<u16> = Vec::new();
+        f.extend("All Files (*.*)".encode_utf16());
+        f.push(0);
+        f.extend("*.*".encode_utf16());
+        f.push(0);
+        f.push(0);
+        f
+    };
+
+    let title_wide: Vec<u16> = "Simpan Berkas Sebagai...\0".encode_utf16().collect();
+    let mut init_dir_wide: Vec<u16> = default_dir.as_os_str().encode_wide().collect();
+    init_dir_wide.push(0);
+    let def_ext_wide: Option<Vec<u16>> = ext_opt.map(|e| {
+        let mut v: Vec<u16> = std::ffi::OsStr::new(e).encode_wide().collect();
+        v.push(0);
+        v
+    });
+
+    let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd_owner;
+    ofn.lpstrFilter = filter_wide.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrInitialDir = init_dir_wide.as_ptr();
+    ofn.lpstrTitle = title_wide.as_ptr();
+    ofn.lpstrDefExt = def_ext_wide.as_ref().map(|v| v.as_ptr()).unwrap_or(std::ptr::null());
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_ENABLESIZING | OFN_NOCHANGEDIR;
+
+    if unsafe { GetSaveFileNameW(&mut ofn) } != 0 {
+        use std::os::windows::ffi::OsStringExt;
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        Some(PathBuf::from(std::ffi::OsString::from_wide(&file_buf[..len])))
+    } else {
+        None
+    }
+}
+
+pub fn close_in_app_pdf_viewer(app: &tauri::AppHandle) {
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(child) = app_h.get_webview("pdf_child") {
+            let _ = child.close();
+        }
+        if let Some(main_win) = app_h.get_webview_window("main") {
+            let _ = main_win.eval("if(typeof window.waliteCloseInAppPdfHeader==='function') window.waliteCloseInAppPdfHeader(false); if(typeof window.waliteCloseStuckPdfOverlay==='function') window.waliteCloseStuckPdfOverlay();");
+            let _ = main_win.set_focus();
+        }
+    });
+}
+
+pub fn resize_in_app_pdf_viewer(main_win: &tauri::WebviewWindow) {
+    let app = main_win.app_handle();
+    if let Some(child) = app.get_webview("pdf_child") {
+        if let Ok(phys_size) = main_win.inner_size() {
+            let scale = main_win.scale_factor().unwrap_or(1.0);
+            let logical_w = (phys_size.width as f64) / scale;
+            let logical_h = ((phys_size.height as f64) / scale - 50.0).max(100.0);
+            let _ = child.set_position(tauri::LogicalPosition::new(0.0, 50.0));
+            let _ = child.set_size(tauri::LogicalSize::new(logical_w, logical_h));
+        }
+    }
+}
+
+pub fn open_in_app_pdf_viewer(app: &tauri::AppHandle, path: &std::path::Path) {
+    if !path.exists() {
+        return;
+    }
+    let app_h = app.clone();
+    let path_buf = path.to_path_buf();
+    let _ = app.run_on_main_thread(move || {
+        let file_name = path_buf
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Dokumen.pdf");
+
+        let file_url = match Url::from_file_path(&path_buf) {
+            Ok(u) => u,
+            Err(_) => return,
+        };
+
+        if let Some(main_win) = app_h.get_webview_window("main") {
+            let _ = main_win.show();
+            let _ = main_win.unminimize();
+            let _ = main_win.set_focus();
+
+            let safe_name = escape_js_str(file_name);
+            let safe_path = escape_js_str(&path_buf.to_string_lossy());
+            let header_js = format!(
+                "if(typeof window.waliteOpenInAppPdfHeader==='function') window.waliteOpenInAppPdfHeader('{}', '{}');",
+                safe_name, safe_path
+            );
+            let _ = main_win.eval(&header_js);
+
+            if let Some(existing_child) = app_h.get_webview("pdf_child") {
+                let _ = existing_child.navigate(file_url);
+                resize_in_app_pdf_viewer(&main_win);
+                let _ = existing_child.set_focus();
+                return;
+            }
+
+            let scale = main_win.scale_factor().unwrap_or(1.0);
+            let (logical_w, logical_h) = match main_win.inner_size() {
+                Ok(s) => (
+                    (s.width as f64) / scale,
+                    ((s.height as f64) / scale - 50.0).max(200.0),
+                ),
+                Err(_) => (1024.0, 718.0),
+            };
+
+            let path_escaped = path_buf.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+            let helper_script = format!(
+                r#"
+                (function() {{
+                    window.addEventListener('keydown', function(e) {{
+                        if (e.key === 'Escape') {{
+                            e.preventDefault();
+                            window.location.href = "walite-action://close-pdf-viewer";
+                        }}
+                        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'E' || e.key === 'e')) {{
+                            e.preventDefault();
+                            window.location.href = "walite-action://open-folder?path=" + encodeURIComponent("{}");
+                        }}
+                        if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'O' || e.key === 'o')) {{
+                            e.preventDefault();
+                            window.location.href = "walite-action://open-file?path=" + encodeURIComponent("{}");
+                        }}
+                    }}, true);
+                }})();
+                "#,
+                path_escaped, path_escaped
+            );
+
+            let app_nav = app_h.clone();
+            let builder = tauri::webview::WebviewBuilder::new("pdf_child", WebviewUrl::External(file_url.clone()))
+                .initialization_script(&helper_script)
+                .on_navigation(move |url| {
+                    if url.scheme() == "walite-action" {
+                        handle_walite_action(&app_nav, url);
+                        return false;
+                    }
+                    is_allowed_internal_url(url)
+                });
+
+            let win = main_win.as_ref().window();
+            if let Ok(child) = win.add_child(
+                builder,
+                tauri::LogicalPosition::new(0.0, 50.0),
+                tauri::LogicalSize::new(logical_w, logical_h),
+            ) {
+                #[cfg(target_os = "windows")]
+                {
+                    let app_acc = app_h.clone();
+                    let _ = child.with_webview(move |wv| unsafe {
+                        use webview2_com::Microsoft::Web::WebView2::Win32::{
+                            ICoreWebView2Settings3, COREWEBVIEW2_KEY_EVENT_KIND,
+                            COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+                            COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+                        };
+                        use webview2_com::AcceleratorKeyPressedEventHandler;
+                        use windows::core::Interface;
+                        use windows::Win32::UI::Input::KeyboardAndMouse::{
+                            GetKeyState, VK_CONTROL, VK_ESCAPE, VK_MENU, VK_SHIFT,
+                        };
+
+                        let controller = wv.controller();
+                        if let Ok(core) = controller.CoreWebView2() {
+                            if let Ok(settings) = core.Settings() {
+                                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                                }
+                            }
+                        }
+                        let mut token = 0i64;
+                        let _ = controller.add_AcceleratorKeyPressed(
+                            &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                                let Some(args) = args else {
+                                    return Ok(());
+                                };
+                                let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                                let _ = args.KeyEventKind(&mut kind);
+                                if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN {
+                                    return Ok(());
+                                }
+                                let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                                let _ = args.PhysicalKeyStatus(&mut status);
+                                if status.WasKeyDown.as_bool() {
+                                    return Ok(());
+                                }
+                                let mut vk = 0u32;
+                                let _ = args.VirtualKey(&mut vk);
+                                if vk == VK_ESCAPE.0 as u32 {
+                                    let _ = args.SetHandled(true);
+                                    close_in_app_pdf_viewer(&app_acc);
+                                } else if vk == 0x48
+                                    && GetKeyState(VK_CONTROL.0 as i32) < 0
+                                    && GetKeyState(VK_MENU.0 as i32) >= 0
+                                    && GetKeyState(VK_SHIFT.0 as i32) >= 0
+                                {
+                                    let _ = args.SetHandled(true);
+                                    close_in_app_pdf_viewer(&app_acc);
+                                    let app_s = app_acc.clone();
+                                    let _ = app_acc.run_on_main_thread(move || {
+                                        if let Some(mw) = app_s.get_webview_window("main") {
+                                            let _ = mw.eval("if(typeof window.waliteOpenSettings==='function') window.waliteOpenSettings();");
+                                        }
+                                    });
+                                }
+                                Ok(())
+                            })),
+                            &mut token,
+                        );
+                    });
+                }
+                let _ = child.set_focus();
+                return;
+            }
+        }
+
+        // Fallback to standalone reused window
+        let title = format!("WaLite - {}", file_name);
+        if let Some(existing) = app_h.get_webview_window("pdf_viewer") {
+            let _ = existing.set_title(&title);
+            let _ = existing.navigate(file_url);
+            let _ = existing.show();
+            let _ = existing.unminimize();
+            let _ = existing.set_focus();
+            return;
+        }
+
+        let app_nav2 = app_h.clone();
+        let builder = WebviewWindowBuilder::new(&app_h, "pdf_viewer", WebviewUrl::External(file_url))
+            .title(&title)
+            .inner_size(1024.0, 768.0)
+            .min_inner_size(600.0, 450.0)
+            .resizable(true)
+            .center()
+            .on_navigation(move |url| {
+                if url.scheme() == "walite-action" {
+                    handle_walite_action(&app_nav2, url);
+                    return false;
+                }
+                is_allowed_internal_url(url)
+            });
+
+        if let Ok(win) = builder.build() {
+            #[cfg(target_os = "windows")]
+            if let Ok(hwnd) = win.hwnd() {
+                enable_dark_title_bar(hwnd.0);
+            }
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
+    });
+}
+
+fn show_download_finished_toast(app: &tauri::AppHandle, path: &std::path::Path) {
+    #[cfg_attr(target_os = "windows", allow(unused_variables))]
+    let app_c = app.clone();
+    let path_clone = path.to_path_buf();
+    std::thread::spawn(move || {
+        let file_name = path_clone
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Berkas")
+            .to_string();
+
+        #[cfg(target_os = "windows")]
+        {
+            use tauri_winrt_notification::Toast;
+            const APP_ID: &str = "id.my.vianto06.walite";
+            let mut toast = Toast::new(APP_ID);
+            toast = toast.title("Berkas Tersimpan");
+            toast = toast.text1(&file_name);
+            toast = toast.add_button("Buka Berkas", "open_file");
+            toast = toast.add_button("Buka Folder", "open_folder");
+
+            let p1 = path_clone.clone();
+            toast = toast.on_activated(move |action| {
+                let path_str = p1.to_string_lossy().to_string();
                 match action.as_deref() {
                     Some("open_folder") => {
                         open_folder_and_select(&path_str);
@@ -253,256 +560,336 @@ fn show_download_finished_toast(_app: &tauri::AppHandle, path: &std::path::Path)
                 }
                 Ok(())
             });
-            let _ = fb.show();
-        }
-    }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        use tauri_plugin_notification::NotificationExt;
-        let _ = _app.notification().builder()
-            .title("Unduhan Selesai")
-            .body(file_name)
-            .show();
-    }
+            if toast.show().is_err() {
+                let p2 = path_clone.clone();
+                let mut fb = Toast::new(Toast::POWERSHELL_APP_ID);
+                fb = fb.title("Berkas Tersimpan");
+                fb = fb.text1(&file_name);
+                fb = fb.add_button("Buka Berkas", "open_file");
+                fb = fb.add_button("Buka Folder", "open_folder");
+                fb = fb.on_activated(move |action| {
+                    let path_str = p2.to_string_lossy().to_string();
+                    match action.as_deref() {
+                        Some("open_folder") => {
+                            open_folder_and_select(&path_str);
+                        }
+                        _ => {
+                            open_file_with_default_app(&path_str);
+                        }
+                    }
+                    Ok(())
+                });
+                let _ = fb.show();
+            }
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            use tauri_plugin_notification::NotificationExt;
+            let _ = app_c.notification().builder()
+                .title("Berkas Tersimpan")
+                .body(&file_name)
+                .show();
+        }
+    });
 }
 
 #[cfg(target_os = "windows")]
 fn remove_call_toast(tag: &str) {
-    use winrt_toast_reborn::ToastManager;
-    const APP_ID: &str = "id.my.vianto06.walite";
-    let manager = ToastManager::new(APP_ID);
-    let _ = manager.remove(tag);
-    let manager_fb = ToastManager::new(ToastManager::POWERSHELL_AUM_ID);
-    let _ = manager_fb.remove(tag);
+    let tag_s = tag.to_string();
+    std::thread::spawn(move || {
+        use winrt_toast_reborn::ToastManager;
+        const APP_ID: &str = "id.my.vianto06.walite";
+        let manager = ToastManager::new(APP_ID);
+        let _ = manager.remove(&tag_s);
+        let manager_fb = ToastManager::new(ToastManager::POWERSHELL_AUM_ID);
+        let _ = manager_fb.remove(&tag_s);
+    });
 }
 
-fn show_native_message_notification(
-    app: &tauri::AppHandle,
-    title: &str,
-    body: &str,
-    tag: &str,
-) {
+#[cfg(target_os = "windows")]
+fn restore_and_focus_window(win: &tauri::WebviewWindow) {
+    let _ = win.show();
+    let _ = win.unminimize();
+    let _ = win.set_focus();
+    if let Ok(hwnd) = win.hwnd() {
+        unsafe {
+            #[link(name = "user32")]
+            extern "system" {
+                fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
+                fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
+                fn BringWindowToTop(hWnd: *mut std::ffi::c_void) -> i32;
+            }
+            const SW_RESTORE: i32 = 9;
+            ShowWindow(hwnd.0, SW_RESTORE);
+            BringWindowToTop(hwnd.0);
+            SetForegroundWindow(hwnd.0);
+        }
+    }
+}
+
+static LAST_CALLER_NAME: Mutex<String> = Mutex::new(String::new());
+
+fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
+    {
+        let mut state = CURRENT_CALL_STATE.lock().unwrap();
+        let mut last_caller = LAST_CALLER_NAME.lock().unwrap();
+        if *state == CallState::Ringing {
+            // Update toast if we previously only had the generic fallback and now have the real caller name
+            if last_caller.as_str() == "Kontak WhatsApp" && caller != "Kontak WhatsApp" && !caller.trim().is_empty() {
+                *last_caller = caller.to_string();
+            } else {
+                return;
+            }
+        } else {
+            *state = CallState::Ringing;
+            *last_caller = caller.to_string();
+        }
+    }
+
     #[cfg(target_os = "windows")]
     {
-        use winrt_toast_reborn::content::input::InputType;
-        use winrt_toast_reborn::{
-            Action, ActivatedAction, Input, Text, Toast, ToastManager,
-        };
-        const APP_ID: &str = "id.my.vianto06.walite";
-
-        let app_handle = app.clone();
-        let title_str = title.to_string();
-        let tag_str = tag.to_string();
-
-        let tag_lower = tag.to_lowercase();
-        let is_call = tag_lower.contains("call")
-            || tag_lower.contains("telepon")
-            || tag_lower.contains("voip");
-
         if let Some(main_win) = app.get_webview_window("main") {
-            #[cfg(target_os = "windows")]
             if !main_win.is_focused().unwrap_or(true) {
                 flash_window(&main_win);
             }
         }
+        let app_c = app.clone();
+        let caller_c = caller.to_string();
+        std::thread::spawn(move || {
+            use winrt_toast_reborn::{Action, ActivatedAction, Text, Toast, ToastManager};
+            const APP_ID: &str = "id.my.vianto06.walite";
 
-        let mut toast = Toast::new();
-        toast
-            .tag(tag)
-            .launch("open")
-            .text1(title)
-            .text2(Text::new(body));
-
-        if is_call {
-            toast.scenario(winrt_toast_reborn::Scenario::IncomingCall);
+            let mut toast = Toast::new();
+            toast
+                .tag("incoming-call")
+                .launch("open")
+                .scenario(winrt_toast_reborn::Scenario::IncomingCall)
+                .text1(&caller_c)
+                .text2(Text::new("Panggilan WhatsApp Masuk"));
             toast.action(Action::new("Jawab", "accept_call", ""));
             toast.action(Action::new("Tolak", "decline_call", ""));
-        } else {
-            let allow_quick_reply = EXPERIMENTAL_QUICK_REPLY.load(Ordering::SeqCst);
-            if allow_quick_reply {
-                toast.input(
-                    Input::new("replyBox", InputType::Text)
-                        .with_placeholder("Ketik balasan cepat...")
-                );
-                toast.action(
-                    Action::new("Kirim", "reply", "").with_input_id("replyBox")
-                );
-            }
-            toast.action(
-                Action::new("Buka Chat", "open", "")
-            );
-        }
 
-        let manager = ToastManager::new(APP_ID);
-        let res = manager
-            .on_activated(Some("replyBox"), move |action: Option<ActivatedAction>| {
-                if let Some(ref act) = action {
-                    if act.arg == "accept_call" {
-                        if let Some(main_win) = app_handle.get_webview_window("main") {
-                            let _ = main_win.show();
-                            let _ = main_win.unminimize();
-                            let _ = main_win.set_focus();
-                            let js = "if(typeof window.__walite_accept_call==='function') window.__walite_accept_call();";
-                            let _ = main_win.eval(js);
+            let app1 = app_c.clone();
+            let manager = ToastManager::new(APP_ID);
+            let res = manager
+                .on_activated(None, move |action: Option<ActivatedAction>| {
+                    let empty = std::collections::HashMap::new();
+                    match action.as_ref().map(|a| a.arg.as_str()) {
+                        Some("accept_call") => {
+                            handle_action_map(&app1, "accept-call", &empty);
                         }
-                        return;
-                    }
-                    if act.arg == "decline_call" {
-                        if let Some(main_win) = app_handle.get_webview_window("main") {
-                            let js = "if(typeof window.__walite_decline_call==='function') window.__walite_decline_call();";
-                            let _ = main_win.eval(js);
+                        Some("decline_call") => {
+                            handle_action_map(&app1, "decline-call", &empty);
                         }
-                        return;
-                    }
-                }
-
-                let mut is_reply = false;
-                let mut reply_text = String::new();
-
-                if let Some(ref act) = action {
-                    if let Some(text) = act.values.get("replyBox") {
-                        let trimmed = text.trim();
-                        if !trimmed.is_empty() {
-                            is_reply = true;
-                            reply_text = trimmed.to_string();
-                        }
-                    }
-                }
-
-                if is_reply {
-                    if let Some(main_win) = app_handle.get_webview_window("main") {
-                        let js = format!(
-                            "if(typeof window.__walite_send_inline_reply==='function') window.__walite_send_inline_reply('{}','{}','{}');",
-                            escape_js_str(&title_str),
-                            escape_js_str(&tag_str),
-                            escape_js_str(&reply_text)
-                        );
-                        let _ = main_win.eval(&js);
-                    }
-                } else {
-                    if let Some(main_win) = app_handle.get_webview_window("main") {
-                        let _ = main_win.show();
-                        let _ = main_win.unminimize();
-                        let _ = main_win.set_focus();
-
-                        #[cfg(target_os = "windows")]
-                        if let Ok(hwnd) = main_win.hwnd() {
-                            unsafe {
-                                #[link(name = "user32")]
-                                extern "system" {
-                                    fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                                    fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                                    fn BringWindowToTop(hWnd: *mut std::ffi::c_void) -> i32;
-                                }
-                                const SW_RESTORE: i32 = 9;
-                                ShowWindow(hwnd.0, SW_RESTORE);
-                                BringWindowToTop(hwnd.0);
-                                SetForegroundWindow(hwnd.0);
+                        _ => {
+                            if let Some(main_win) = app1.get_webview_window("main") {
+                                restore_and_focus_window(&main_win);
                             }
-                        }
-
-                        let js = format!(
-                            "if(typeof window.__walite_on_notif_click==='function') window.__walite_on_notif_click('{}','{}');",
-                            escape_js_str(&title_str),
-                            escape_js_str(&tag_str)
-                        );
-                        let _ = main_win.eval(&js);
-                    }
-                }
-            })
-            .show(&toast);
-
-        if res.is_err() {
-            let app_handle_fb = app.clone();
-            let title_fb = title.to_string();
-            let tag_fb = tag.to_string();
-            let manager_fb = ToastManager::new(ToastManager::POWERSHELL_AUM_ID);
-            let _ = manager_fb
-                .on_activated(Some("replyBox"), move |action: Option<ActivatedAction>| {
-                    if let Some(ref act) = action {
-                        if act.arg == "accept_call" {
-                            if let Some(main_win) = app_handle_fb.get_webview_window("main") {
-                                let _ = main_win.show();
-                                let _ = main_win.unminimize();
-                                let _ = main_win.set_focus();
-                                let js = "if(typeof window.__walite_accept_call==='function') window.__walite_accept_call();";
-                                let _ = main_win.eval(js);
-                            }
-                            return;
-                        }
-                        if act.arg == "decline_call" {
-                            if let Some(main_win) = app_handle_fb.get_webview_window("main") {
-                                let js = "if(typeof window.__walite_decline_call==='function') window.__walite_decline_call();";
-                                let _ = main_win.eval(js);
-                            }
-                            return;
-                        }
-                    }
-
-                    let mut is_reply = false;
-                    let mut reply_text = String::new();
-
-                    if let Some(ref act) = action {
-                        if let Some(text) = act.values.get("replyBox") {
-                            let trimmed = text.trim();
-                            if !trimmed.is_empty() {
-                                is_reply = true;
-                                reply_text = trimmed.to_string();
-                            }
-                        }
-                    }
-
-                    if is_reply {
-                        if let Some(main_win) = app_handle_fb.get_webview_window("main") {
-                            let js = format!(
-                                "if(typeof window.__walite_send_inline_reply==='function') window.__walite_send_inline_reply('{}','{}','{}');",
-                                escape_js_str(&title_fb),
-                                escape_js_str(&tag_fb),
-                                escape_js_str(&reply_text)
-                            );
-                            let _ = main_win.eval(&js);
-                        }
-                    } else {
-                        if let Some(main_win) = app_handle_fb.get_webview_window("main") {
-                            let _ = main_win.show();
-                            let _ = main_win.unminimize();
-                            let _ = main_win.set_focus();
-
-                            #[cfg(target_os = "windows")]
-                            if let Ok(hwnd) = main_win.hwnd() {
-                                unsafe {
-                                    #[link(name = "user32")]
-                                    extern "system" {
-                                        fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                                        fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                                        fn BringWindowToTop(hWnd: *mut std::ffi::c_void) -> i32;
-                                    }
-                                    const SW_RESTORE: i32 = 9;
-                                    ShowWindow(hwnd.0, SW_RESTORE);
-                                    BringWindowToTop(hwnd.0);
-                                    SetForegroundWindow(hwnd.0);
-                                }
-                            }
-
-                            let js = format!(
-                                "if(typeof window.__walite_on_notif_click==='function') window.__walite_on_notif_click('{}','{}');",
-                                escape_js_str(&title_fb),
-                                escape_js_str(&tag_fb)
-                            );
-                            let _ = main_win.eval(&js);
                         }
                     }
                 })
                 .show(&toast);
-        }
+
+            if res.is_err() {
+                let app2 = app_c.clone();
+                let manager_fb = ToastManager::new(ToastManager::POWERSHELL_AUM_ID);
+                let _ = manager_fb
+                    .on_activated(None, move |action: Option<ActivatedAction>| {
+                        let empty = std::collections::HashMap::new();
+                        match action.as_ref().map(|a| a.arg.as_str()) {
+                            Some("accept_call") => {
+                                handle_action_map(&app2, "accept-call", &empty);
+                            }
+                            Some("decline_call") => {
+                                handle_action_map(&app2, "decline-call", &empty);
+                            }
+                            _ => {
+                                if let Some(main_win) = app2.get_webview_window("main") {
+                                    restore_and_focus_window(&main_win);
+                                }
+                            }
+                        }
+                    })
+                    .show(&toast);
+            }
+        });
     }
 
     #[cfg(not(target_os = "windows"))]
     {
         use tauri_plugin_notification::NotificationExt;
         let _ = app.notification().builder()
-            .title(title)
+            .title(caller)
+            .body("Panggilan WhatsApp Masuk")
+            .show();
+    }
+
+    // 35-second timeout watchdog to clean up missed incoming call toast
+    let app_wd = app.clone();
+    let caller_wd = caller.to_string();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_secs(35));
+        let mut state = CURRENT_CALL_STATE.lock().unwrap();
+        if *state == CallState::Ringing {
+            *state = CallState::Idle;
+            drop(state);
+            #[cfg(target_os = "windows")]
+            remove_call_toast("incoming-call");
+            show_native_message_notification(
+                &app_wd,
+                "0",
+                &caller_wd,
+                &caller_wd,
+                "Panggilan tak terjawab",
+                "missed-call",
+            );
+        }
+    });
+}
+
+fn show_native_message_notification(
+    app: &tauri::AppHandle,
+    notif_id: &str,
+    display_title: &str,
+    target_title: &str,
+    body: &str,
+    tag: &str,
+) {
+    {
+        let dedup_key = format!("{}:::{}", target_title.trim(), body.trim());
+        let mut stamp = LAST_NOTIF_STAMP.lock().unwrap();
+        let now = std::time::Instant::now();
+        if let Some((ref prev_key, prev_time)) = *stamp {
+            if prev_key == &dedup_key && now.duration_since(prev_time).as_secs() < 12 {
+                return;
+            }
+        }
+        *stamp = Some((dedup_key, now));
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(main_win) = app.get_webview_window("main") {
+            if !main_win.is_focused().unwrap_or(true) {
+                flash_window(&main_win);
+            }
+        }
+
+        let app_c = app.clone();
+        let n_id_s = notif_id.to_string();
+        let disp_s = display_title.to_string();
+        let targ_s = target_title.to_string();
+        let body_s = body.to_string();
+        let tag_s = tag.to_string();
+        let allow_qr = QUICK_REPLY_ENABLED.load(Ordering::SeqCst);
+
+        std::thread::spawn(move || {
+            use std::hash::{Hash, Hasher};
+            use winrt_toast_reborn::content::input::InputType;
+            use winrt_toast_reborn::{
+                Action, ActivatedAction, Input, Text, Toast, ToastManager,
+            };
+            const APP_ID: &str = "id.my.vianto06.walite";
+
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            tag_s.hash(&mut hasher);
+            targ_s.hash(&mut hasher);
+            let seq = NEXT_TOAST_SEQ.fetch_add(1, Ordering::Relaxed);
+            let win_tag = format!("wl_m_{:x}_{}", hasher.finish(), seq);
+
+            let mut toast = Toast::new();
+            toast
+                .tag(&win_tag)
+                .launch("open")
+                .text1(&disp_s)
+                .text2(Text::new(&body_s));
+
+            if allow_qr {
+                toast.input(
+                    Input::new("replyBox", InputType::Text)
+                        .with_placeholder("Ketik balasan cepat..."),
+                );
+                toast.action(
+                    Action::new("Kirim", "reply", "").with_input_id("replyBox"),
+                );
+            }
+            toast.action(Action::new("Buka Chat", "open", ""));
+
+            let make_handler = |app_h: tauri::AppHandle, n_id: String, t_str: String, g_str: String| {
+                move |action: Option<ActivatedAction>| {
+                    let mut reply_text = String::new();
+                    if let Some(ref act) = action {
+                        if let Some(text) = act.values.get("replyBox") {
+                            let trimmed = text.trim();
+                            if !trimmed.is_empty() {
+                                reply_text = trimmed.to_string();
+                            }
+                        }
+                    }
+
+                    if !reply_text.is_empty() {
+                        let dedup_key = format!("{}:{}:{}", n_id, t_str, reply_text);
+                        {
+                            let mut stamp = LAST_REPLY_STAMP.lock().unwrap();
+                            let now = std::time::Instant::now();
+                            if let Some((ref prev_key, prev_time)) = *stamp {
+                                if prev_key == &dedup_key && now.duration_since(prev_time).as_secs() < 5 {
+                                    return;
+                                }
+                            }
+                            *stamp = Some((dedup_key, now));
+                        }
+
+                        if let Some(main_win) = app_h.get_webview_window("main") {
+                            let js = format!(
+                                "if(typeof window.__walite_send_inline_reply==='function') window.__walite_send_inline_reply('{}','{}','{}','{}');",
+                                escape_js_str(&n_id),
+                                escape_js_str(&t_str),
+                                escape_js_str(&g_str),
+                                escape_js_str(&reply_text)
+                            );
+                            let _ = main_win.eval(&js);
+                        }
+                    } else if let Some(main_win) = app_h.get_webview_window("main") {
+                        restore_and_focus_window(&main_win);
+                        let js = format!(
+                            "if(typeof window.__walite_on_notif_click==='function') window.__walite_on_notif_click('{}','{}','{}');",
+                            escape_js_str(&n_id),
+                            escape_js_str(&t_str),
+                            escape_js_str(&g_str)
+                        );
+                        let _ = main_win.eval(&js);
+                    }
+                }
+            };
+
+            let manager = ToastManager::new(APP_ID);
+            let res = manager
+                .on_activated(
+                    Some("replyBox"),
+                    make_handler(app_c.clone(), n_id_s.clone(), targ_s.clone(), tag_s.clone()),
+                )
+                .show(&toast);
+
+            if res.is_err() {
+                let manager_fb = ToastManager::new(ToastManager::POWERSHELL_AUM_ID);
+                let _ = manager_fb
+                    .on_activated(
+                        Some("replyBox"),
+                        make_handler(app_c, n_id_s, targ_s, tag_s),
+                    )
+                    .show(&toast);
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use tauri_plugin_notification::NotificationExt;
+        let _ = app.notification().builder()
+            .title(display_title)
             .body(body)
             .show();
     }
@@ -655,59 +1042,12 @@ fn open_file_with_default_app(path: &str) {
     }
 }
 
-fn enter_pip_mode(window: &tauri::WebviewWindow) {
-    if IS_PIP_MODE.load(Ordering::SeqCst) {
-        return;
-    }
-    if let Ok(size) = window.inner_size() {
-        let mut saved_size = SAVED_NORMAL_SIZE.lock().unwrap();
-        *saved_size = Some((size.width as f64, size.height as f64));
-    }
-    if let Ok(pos) = window.outer_position() {
-        let mut saved_pos = SAVED_NORMAL_POS.lock().unwrap();
-        *saved_pos = Some((pos.x, pos.y));
-    }
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: 340.0,
-        height: 230.0,
-    }));
-    if let Ok(Some(monitor)) = window.primary_monitor() {
-        let scale = monitor.scale_factor();
-        let mon_size = monitor.size();
-        let pip_w = (340.0 * scale) as i32;
-        let pip_h = (230.0 * scale) as i32;
-        let x = mon_size.width as i32 - pip_w - (20.0 * scale) as i32;
-        let y = mon_size.height as i32 - pip_h - (60.0 * scale) as i32;
-        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition { x, y }));
-    }
-    let _ = window.set_always_on_top(true);
-    IS_PIP_MODE.store(true, Ordering::SeqCst);
-}
-
-fn restore_from_pip_mode(window: &tauri::WebviewWindow) {
-    if !IS_PIP_MODE.load(Ordering::SeqCst) {
-        return;
-    }
-    let _ = window.set_always_on_top(false);
-    let size = SAVED_NORMAL_SIZE.lock().unwrap().unwrap_or((1024.0, 768.0));
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
-        width: size.0,
-        height: size.1,
-    }));
-    if let Some(pos) = *SAVED_NORMAL_POS.lock().unwrap() {
-        let _ = window.set_position(tauri::Position::Physical(tauri::PhysicalPosition {
-            x: pos.0,
-            y: pos.1,
-        }));
-    }
-    IS_PIP_MODE.store(false, Ordering::SeqCst);
-}
-
 fn is_allowed_internal_url(url: &Url) -> bool {
     let scheme = url.scheme();
     if scheme == "blob"
         || scheme == "data"
         || scheme == "about"
+        || scheme == "file"
         || scheme == "chrome-extension"
         || scheme == "edge-extension"
         || scheme == "chrome"
@@ -784,9 +1124,6 @@ fn get_window_state_path() -> PathBuf {
 }
 
 fn save_window_state(window: &tauri::WebviewWindow) {
-    if IS_PIP_MODE.load(Ordering::SeqCst) {
-        return;
-    }
     if let (Ok(pos), Ok(size), Ok(maximized)) = (window.outer_position(), window.inner_size(), window.is_maximized()) {
         if !maximized && size.width >= 680 && size.height >= 500 && pos.x > -10000 && pos.y > -10000 {
             let state = WindowState {
@@ -993,6 +1330,245 @@ fn create_badge_icon(count: i64) -> Vec<u8> {
     rgba
 }
 
+fn parse_semver(v: &str) -> (u64, u64, u64) {
+    let trimmed = v.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+fn is_newer_version(latest: &str, current: &str) -> bool {
+    parse_semver(latest) > parse_semver(current)
+}
+
+fn is_trusted_release_url(url: &str) -> bool {
+    url.starts_with("https://github.com/ridho-novianto/walite/")
+        || url.starts_with("https://objects.githubusercontent.com/")
+        || url.starts_with("https://release-assets.githubusercontent.com/")
+}
+
+fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
+    let app_c = app.clone();
+    std::thread::spawn(move || {
+        let api_url = "https://api.github.com/repos/ridho-novianto/walite/releases/latest";
+        let ua = format!("WaLite/{}", CURRENT_APP_VERSION);
+
+        #[cfg(target_os = "windows")]
+        let output = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            std::process::Command::new("curl.exe")
+                .args([
+                    "-sSL",
+                    "--max-time",
+                    "12",
+                    "-H",
+                    "Accept: application/vnd.github+json",
+                    "-H",
+                    &format!("User-Agent: {}", ua),
+                    api_url,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+        };
+        #[cfg(not(target_os = "windows"))]
+        let output = std::process::Command::new("curl")
+            .args([
+                "-sSL",
+                "--max-time",
+                "12",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                &format!("User-Agent: {}", ua),
+                api_url,
+            ])
+            .output();
+
+        let payload = match output {
+            Ok(out) if out.status.success() => {
+                if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    let tag = json.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
+                    let body = json.get("body").and_then(|v| v.as_str()).unwrap_or("");
+                    let html_url = json
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("https://github.com/ridho-novianto/walite/releases/latest");
+                    let has_update = !tag.is_empty() && is_newer_version(tag, CURRENT_APP_VERSION);
+
+                    let mut dl_url = String::new();
+                    let mut asset_name = String::new();
+                    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                        let pick_asset = |pred: &dyn Fn(&str) -> bool| -> Option<(String, String)> {
+                            for a in assets {
+                                let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                                let url = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("");
+                                if pred(&name.to_lowercase()) && is_trusted_release_url(url) {
+                                    return Some((name.to_string(), url.to_string()));
+                                }
+                            }
+                            None
+                        };
+                        if let Some((n, u)) = pick_asset(&|n| n.ends_with("-setup.exe") || n.ends_with("_setup.exe"))
+                            .or_else(|| pick_asset(&|n| n.ends_with(".exe")))
+                            .or_else(|| pick_asset(&|n| n.ends_with(".msi")))
+                        {
+                            asset_name = n;
+                            dl_url = u;
+                        }
+                    }
+
+                    serde_json::json!({
+                        "ok": true,
+                        "manual": manual,
+                        "currentVersion": CURRENT_APP_VERSION,
+                        "latestVersion": tag,
+                        "hasUpdate": has_update,
+                        "notes": body.chars().take(600).collect::<String>(),
+                        "htmlUrl": html_url,
+                        "downloadUrl": dl_url,
+                        "assetName": asset_name
+                    })
+                } else {
+                    serde_json::json!({
+                        "ok": false,
+                        "manual": manual,
+                        "currentVersion": CURRENT_APP_VERSION,
+                        "hasUpdate": false,
+                        "error": "Respons rilis tidak valid"
+                    })
+                }
+            }
+            _ => serde_json::json!({
+                "ok": false,
+                "manual": manual,
+                "currentVersion": CURRENT_APP_VERSION,
+                "hasUpdate": false,
+                "error": "Gagal terhubung ke GitHub"
+            }),
+        };
+
+        if let Some(mw) = app_c.get_webview_window("main") {
+            let js = format!(
+                "if(typeof window.__walite_on_update_result==='function') window.__walite_on_update_result({});",
+                payload
+            );
+            let _ = mw.eval(&js);
+        }
+    });
+}
+
+fn download_and_install_update(app: &tauri::AppHandle, dl_url: &str, asset_name: &str, html_url: &str) {
+    if dl_url.is_empty() || !is_trusted_release_url(dl_url) {
+        let fallback = if is_trusted_release_url(html_url) {
+            html_url
+        } else {
+            "https://github.com/ridho-novianto/walite/releases/latest"
+        };
+        open_in_default_browser(fallback);
+        return;
+    }
+
+    let app_c = app.clone();
+    let url_s = dl_url.to_string();
+    let html_s = html_url.to_string();
+    let clean_name: String = asset_name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .collect();
+    let file_name = if clean_name.is_empty() {
+        "WaLite-Update-Setup.exe".to_string()
+    } else {
+        clean_name
+    };
+
+    std::thread::spawn(move || {
+        let send_status = |status: &str, msg: &str| {
+            if let Some(mw) = app_c.get_webview_window("main") {
+                let js = format!(
+                    "if(typeof window.__walite_on_update_status==='function') window.__walite_on_update_status('{}','{}');",
+                    escape_js_str(status),
+                    escape_js_str(msg)
+                );
+                let _ = mw.eval(&js);
+            }
+        };
+
+        send_status("downloading", "Mengunduh pembaruan WaLite...");
+        let temp_path = std::env::temp_dir().join(&file_name);
+        let _ = std::fs::remove_file(&temp_path);
+
+        #[cfg(target_os = "windows")]
+        let dl_ok = {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            std::process::Command::new("curl.exe")
+                .args([
+                    "-fL",
+                    "--max-time",
+                    "180",
+                    "-o",
+                    &temp_path.to_string_lossy(),
+                    &url_s,
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false)
+        };
+        #[cfg(not(target_os = "windows"))]
+        let dl_ok = false;
+
+        let valid_size = std::fs::metadata(&temp_path).map(|m| m.len() > 100_000).unwrap_or(false);
+        if !dl_ok || !valid_size {
+            let _ = std::fs::remove_file(&temp_path);
+            send_status("error", "Gagal mengunduh pemasang. Membuka halaman rilis...");
+            if is_trusted_release_url(&html_s) {
+                open_in_default_browser(&html_s);
+            }
+            return;
+        }
+
+        send_status("installing", "Memasang pembaruan & memulai ulang WaLite...");
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            const DETACHED_PROCESS: u32 = 0x00000008;
+            let inst_esc = temp_path.to_string_lossy().replace('\'', "''");
+            let exe_esc = std::env::current_exe()
+                .map(|p| p.to_string_lossy().replace('\'', "''"))
+                .unwrap_or_default();
+            let is_msi = file_name.to_lowercase().ends_with(".msi");
+            let ps_script = if is_msi {
+                format!(
+                    "Start-Sleep -Milliseconds 700; Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait; if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}",
+                    inst_esc, exe_esc, exe_esc, exe_esc
+                )
+            } else {
+                format!(
+                    "Start-Sleep -Milliseconds 700; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}",
+                    inst_esc, exe_esc, exe_esc, exe_esc
+                )
+            };
+            if std::process::Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
+                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+                .spawn()
+                .is_ok()
+            {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                graceful_force_quit(&app_c);
+            } else {
+                send_status("error", "Gagal menjalankan pemasang pembaruan.");
+            }
+        }
+    });
+}
+
 fn escape_js_str(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('\'', "\\'")
@@ -1001,178 +1577,19 @@ fn escape_js_str(s: &str) -> String {
         .replace('\r', "\\r")
 }
 
-fn open_or_create_account2(app: &tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("account_2") {
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-        return;
-    }
-
-    let data_dir = get_persistent_data_dir()
-        .parent()
-        .map(|p| p.join("data_account2"))
-        .unwrap_or_else(|| get_persistent_data_dir().join("account2"));
-    let _ = std::fs::create_dir_all(&data_dir);
-
-    let main_url = TARGET_URL.parse().expect("valid target url");
-    let mut builder = WebviewWindowBuilder::new(app, "account_2", WebviewUrl::External(main_url))
-        .title("WaLite - Akun 2")
-        .inner_size(1024.0, 768.0)
-        .min_inner_size(680.0, 500.0)
-        .data_directory(data_dir)
-        .additional_browser_args(BROWSER_ARGS)
-        .disable_drag_drop_handler()
-        .initialization_script(include_str!("../wa-privacy-panel.js"))
-        .initialization_script(include_str!("../wa-zapzap-features.js"))
-        .initialization_script(include_str!("../wa-download-manager.js"));
-
-    #[cfg(target_os = "windows")]
-    {
-        builder = builder.drag_and_drop(false);
-        // Do NOT hardcode Chrome/133. Use dynamic native WebView2 User-Agent.
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        builder = builder.user_agent(
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
-        );
-    }
-
-    let app_nav = app.clone();
-    builder = builder.on_navigation(move |url| {
-        if url.scheme() == "walite-action" {
-            handle_walite_action(&app_nav, url);
-            return false;
-        }
-        let url_str = url.as_str();
-        if is_allowed_internal_url(&url) {
-            true
-        } else {
-            if is_safe_external_scheme(url.scheme()) {
-                open_in_default_browser(url_str);
-            }
-            false
-        }
-    });
-
-    builder = builder.on_new_window(move |url, _features| {
-        let url_str = url.as_str();
-        if url_str == "about:blank" || url_str.is_empty() {
-            return NewWindowResponse::Deny;
-        }
-        if url.scheme() == "blob" || url.scheme() == "data" {
-            return NewWindowResponse::Allow;
-        }
-        if is_allowed_internal_url(&url) {
-            return NewWindowResponse::Allow;
-        }
-        if is_safe_external_scheme(url.scheme()) {
-            open_in_default_browser(url_str);
-        }
-        NewWindowResponse::Deny
-    });
-
-    if let Ok(win) = builder.build() {
-        let _ = win.show();
-    }
-}
-
-fn show_or_create_call_popup(app: &tauri::AppHandle, caller: &str) {
-    {
-        let mut state = CURRENT_CALL_STATE.lock().unwrap();
-        if *state == CallState::Ringing {
-            // Already ringing: do not create duplicate popup. Update caller text if needed.
-            if let Some(popup) = app.get_webview_window("call_popup") {
-                let safe_caller = escape_js_str(caller);
-                let _ = popup.eval(&format!("if(document.getElementById('caller-name')) document.getElementById('caller-name').textContent = '{}';", safe_caller));
-            }
-            return;
-        }
-        *state = CallState::Ringing;
-        *CALL_RINGING_START.lock().unwrap() = Some(std::time::Instant::now());
-    }
-
-    if let Some(popup) = app.get_webview_window("call_popup") {
-        let _ = popup.show();
-        let _ = popup.set_always_on_top(true);
-        let _ = popup.set_focus();
-        let safe_caller = escape_js_str(caller);
-        let _ = popup.eval(&format!("if(document.getElementById('caller-name')) document.getElementById('caller-name').textContent = '{}';", safe_caller));
-    } else {
-        let caller_enc = caller.replace('&', "%26").replace('=', "%3D").replace('?', "%3F").replace(' ', "%20");
-        let popup_url = format!("call_popup.html?caller={}", caller_enc);
-
-        let mut x = 100.0;
-        let mut y = 100.0;
-        if let Some(main_win) = app.get_webview_window("main") {
-            if let Ok(Some(mon)) = main_win.current_monitor() {
-                let mon_size = mon.size();
-                let scale = mon.scale_factor();
-                let pop_w = 340.0 * scale;
-                let pop_h = 160.0 * scale;
-                x = (mon_size.width as f64 - pop_w - 24.0 * scale) / scale;
-                y = (mon_size.height as f64 - pop_h - 60.0 * scale) / scale;
-            }
-        }
-
-        let app_nav = app.clone();
-        let builder = WebviewWindowBuilder::new(app, "call_popup", WebviewUrl::App(popup_url.into()))
-            .title("Panggilan Masuk")
-            .inner_size(340.0, 160.0)
-            .resizable(false)
-            .decorations(false)
-            .always_on_top(true)
-            .skip_taskbar(true)
-            .transparent(true)
-            .position(x, y)
-            .on_navigation(move |url| {
-                if url.scheme() == "walite-action" {
-                    handle_walite_action(&app_nav, url);
-                    return false;
-                }
-                true
-            });
-
-        if let Ok(win) = builder.build() {
-            let _ = win.show();
-            let _ = win.set_always_on_top(true);
-        }
-    }
-
-    // 30-second hard timeout watchdog to prevent hanging popups
-    let app_handle = app.clone();
-    let caller_string = caller.to_string();
-    tauri::async_runtime::spawn_blocking(move || {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-        let mut state = CURRENT_CALL_STATE.lock().unwrap();
-        if *state == CallState::Ringing {
-            *state = CallState::Ended;
-            drop(state);
-            if let Some(popup) = app_handle.get_webview_window("call_popup") {
-                let _ = popup.destroy();
-            }
-            #[cfg(target_os = "windows")]
-            {
-                remove_call_toast("call");
-                remove_call_toast("incoming-call");
-            }
-            show_native_message_notification(
-                &app_handle,
-                &caller_string,
-                "Panggilan tak terjawab",
-                "missed-call",
-            );
-            *CURRENT_CALL_STATE.lock().unwrap() = CallState::Idle;
-        }
-    });
-}
-
 fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collections::HashMap<String, String>) -> bool {
-    // Only deduplicate actions that might repeat unintentionally (like open-file, open-folder, send-reply)
-    // Never block notifications!
-    if action != "notify" && action != "debug-log" {
+    if !matches!(
+        action,
+        "notify"
+            | "debug-log"
+            | "badge"
+            | "set-setting"
+            | "set-zoom"
+            | "call-status"
+            | "incoming-call"
+            | "close-call-toast"
+            | "close-call-popup"
+    ) {
         let action_key = format!("{}:{:?}", action, params.get("path").or(params.get("text")).or(params.get("msg")));
         let mut last_stamp = LAST_ACTION_STAMP.lock().unwrap();
         let now = std::time::Instant::now();
@@ -1197,54 +1614,36 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             }
         }
         "notify" => {
+            let notif_id = params.get("notifId").cloned().unwrap_or_else(|| "0".to_string());
             let title = params.get("title").cloned().unwrap_or_default();
+            let raw_title = params.get("rawTitle").cloned().unwrap_or_else(|| title.clone());
             let body = params.get("body").cloned().unwrap_or_default();
             let tag = params.get("tag").cloned().unwrap_or_default();
-            show_native_message_notification(app, &title, &body, &tag);
+            show_native_message_notification(app, &notif_id, &title, &raw_title, &body, &tag);
         }
         "open-chat" => {
+            let notif_id = params.get("notifId").cloned().unwrap_or_else(|| "0".to_string());
             let title = params.get("title").cloned().unwrap_or_default();
             let tag = params.get("tag").cloned().unwrap_or_default();
             if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.show();
-                let _ = main_win.unminimize();
-                let _ = main_win.set_focus();
-
                 #[cfg(target_os = "windows")]
-                if let Ok(hwnd) = main_win.hwnd() {
-                    unsafe {
-                        #[link(name = "user32")]
-                        extern "system" {
-                            fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                            fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                            fn BringWindowToTop(hWnd: *mut std::ffi::c_void) -> i32;
-                        }
-                        const SW_RESTORE: i32 = 9;
-                        ShowWindow(hwnd.0, SW_RESTORE);
-                        BringWindowToTop(hwnd.0);
-                        SetForegroundWindow(hwnd.0);
-                    }
+                restore_and_focus_window(&main_win);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = main_win.show();
+                    let _ = main_win.unminimize();
+                    let _ = main_win.set_focus();
                 }
 
+                let safe_id = escape_js_str(&notif_id);
                 let safe_title = escape_js_str(&title);
                 let safe_tag = escape_js_str(&tag);
                 let js = format!(
-                    "(function(){{ function _go(n){{ if(window.__walite_on_notif_click){{ if(!window.__walite_on_notif_click('{}','{}') && n<12){{ setTimeout(function(){{_go(n+1);}}, 150); }} }}else if(n<12){{ setTimeout(function(){{_go(n+1);}}, 150); }} }} _go(0); }})();",
-                    safe_title, safe_tag
+                    "if(typeof window.__walite_on_notif_click==='function') window.__walite_on_notif_click('{}','{}','{}');",
+                    safe_id, safe_title, safe_tag
                 );
                 let _ = main_win.eval(&js);
             }
-        }
-        "shortcuts" => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.show();
-                let _ = main_win.unminimize();
-                let _ = main_win.set_focus();
-                let _ = main_win.eval("if(typeof window.waliteOpenShortcutsGuide==='function') window.waliteOpenShortcutsGuide();");
-            }
-        }
-        "open-account" => {
-            open_or_create_account2(app);
         }
         "badge" => {
             if let Some(count_str) = params.get("count") {
@@ -1266,60 +1665,33 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
                 }
             }
         }
-        "enter-pip" => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                enter_pip_mode(&main_win);
-            }
-        }
-        "exit-pip" => {
-            if let Some(main_win) = app.get_webview_window("main") {
-                restore_from_pip_mode(&main_win);
-            }
-        }
         "incoming-call" => {
             let caller = params.get("caller").cloned().unwrap_or_else(|| "Kontak WhatsApp".to_string());
-            show_or_create_call_popup(app, &caller);
+            show_incoming_call_toast(app, &caller);
         }
-        "close-call-popup" => {
+        "close-call-toast" | "close-call-popup" => {
             {
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
-                *state = CallState::Ended;
-            }
-            if let Some(popup) = app.get_webview_window("call_popup") {
-                let _ = popup.destroy();
+                *state = CallState::Idle;
             }
             #[cfg(target_os = "windows")]
             {
                 remove_call_toast("call");
                 remove_call_toast("incoming-call");
             }
-            *CURRENT_CALL_STATE.lock().unwrap() = CallState::Idle;
         }
         "call-status" => {
             let active = params.get("active").map(|s| s == "true").unwrap_or(false);
             IS_CALL_ACTIVE.store(active, Ordering::SeqCst);
-            if !active {
-                {
-                    let mut state = CURRENT_CALL_STATE.lock().unwrap();
-                    *state = CallState::Ended;
-                }
-                if let Some(popup) = app.get_webview_window("call_popup") {
-                    let _ = popup.destroy();
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    remove_call_toast("call");
-                    remove_call_toast("incoming-call");
-                }
-                *CURRENT_CALL_STATE.lock().unwrap() = CallState::Idle;
-                if IS_PIP_MODE.load(Ordering::SeqCst) {
-                    if let Some(main_win) = app.get_webview_window("main") {
-                        restore_from_pip_mode(&main_win);
-                    }
-                }
+            if active {
+                *CURRENT_CALL_STATE.lock().unwrap() = CallState::Answered;
             } else {
-                let mut state = CURRENT_CALL_STATE.lock().unwrap();
-                *state = CallState::Answered;
+                *CURRENT_CALL_STATE.lock().unwrap() = CallState::Idle;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                remove_call_toast("call");
+                remove_call_toast("incoming-call");
             }
         }
         "accept-call" => {
@@ -1327,33 +1699,19 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
                 *state = CallState::Answered;
             }
-            if let Some(popup) = app.get_webview_window("call_popup") {
-                let _ = popup.destroy();
-            }
             #[cfg(target_os = "windows")]
             {
                 remove_call_toast("call");
                 remove_call_toast("incoming-call");
             }
             if let Some(main_win) = app.get_webview_window("main") {
-                let _ = main_win.show();
-                let _ = main_win.unminimize();
-                let _ = main_win.set_focus();
-
                 #[cfg(target_os = "windows")]
-                if let Ok(hwnd) = main_win.hwnd() {
-                    unsafe {
-                        #[link(name = "user32")]
-                        extern "system" {
-                            fn ShowWindow(hWnd: *mut std::ffi::c_void, nCmdShow: i32) -> i32;
-                            fn SetForegroundWindow(hWnd: *mut std::ffi::c_void) -> i32;
-                            fn BringWindowToTop(hWnd: *mut std::ffi::c_void) -> i32;
-                        }
-                        const SW_RESTORE: i32 = 9;
-                        ShowWindow(hwnd.0, SW_RESTORE);
-                        BringWindowToTop(hwnd.0);
-                        SetForegroundWindow(hwnd.0);
-                    }
+                restore_and_focus_window(&main_win);
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = main_win.show();
+                    let _ = main_win.unminimize();
+                    let _ = main_win.set_focus();
                 }
 
                 let js = "if (typeof window.__walite_accept_call === 'function') { window.__walite_accept_call(); }";
@@ -1363,10 +1721,7 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
         "decline-call" => {
             {
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
-                *state = CallState::Ended;
-            }
-            if let Some(popup) = app.get_webview_window("call_popup") {
-                let _ = popup.destroy();
+                *state = CallState::Idle;
             }
             #[cfg(target_os = "windows")]
             {
@@ -1377,57 +1732,9 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
                 let js = "if (typeof window.__walite_decline_call === 'function') window.__walite_decline_call();";
                 let _ = main_win.eval(js);
             }
-            *CURRENT_CALL_STATE.lock().unwrap() = CallState::Idle;
-        }
-        #[cfg(debug_assertions)]
-        "simulate-call" => {
-            let scenario = params.get("scenario").cloned().unwrap_or_else(|| "ringing".to_string());
-            let caller = params.get("caller").cloned().unwrap_or_else(|| "Penguji Akun Kedua".to_string());
-            match scenario.as_str() {
-                "ringing" => {
-                    show_or_create_call_popup(app, &caller);
-                }
-                "answered" => {
-                    let map = std::collections::HashMap::new();
-                    handle_action_map(app, "accept-call", &map);
-                }
-                "declined" => {
-                    let map = std::collections::HashMap::new();
-                    handle_action_map(app, "decline-call", &map);
-                }
-                "cancelled" => {
-                    let mut map = std::collections::HashMap::new();
-                    map.insert("active".to_string(), "false".to_string());
-                    handle_action_map(app, "call-status", &map);
-                }
-                "timeout" => {
-                    let map = std::collections::HashMap::new();
-                    handle_action_map(app, "close-call-popup", &map);
-                    show_native_message_notification(app, &caller, "Panggilan tak terjawab", "missed-call");
-                }
-                "consecutive" => {
-                    show_or_create_call_popup(app, &caller);
-                    show_or_create_call_popup(app, &format!("{} (Panggilan 2)", caller));
-                }
-                "missing-selector" => {
-                    if let Some(popup) = app.get_webview_window("call_popup") {
-                        let _ = popup.destroy();
-                    }
-                    if let Some(main_win) = app.get_webview_window("main") {
-                        let _ = main_win.show();
-                        let _ = main_win.unminimize();
-                        let _ = main_win.set_focus();
-                    }
-                }
-                _ => {}
-            }
         }
         "quit" => {
-            IS_QUITTING.store(true, Ordering::SeqCst);
-            for (_, window) in app.webview_windows() {
-                let _ = window.destroy();
-            }
-            app.exit(0);
+            graceful_force_quit(app);
         }
         "open-devtools" => {
             if let Some(main_win) = app.get_webview_window("main") {
@@ -1439,6 +1746,65 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             if let Some(path) = last {
                 if path.exists() {
                     open_file_with_default_app(&path.to_string_lossy());
+                }
+            }
+        }
+        "close-pdf-viewer" => {
+            close_in_app_pdf_viewer(app);
+        }
+        "open-pdf-viewer" => {
+            if let Some(path_str) = params.get("path") {
+                let p = std::path::Path::new(path_str);
+                if p.exists() {
+                    open_in_app_pdf_viewer(app, p);
+                }
+            } else {
+                let last = LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap().clone();
+                if let Some(p) = last {
+                    if p.exists() {
+                        open_in_app_pdf_viewer(app, &p);
+                    }
+                }
+            }
+        }
+        "save-as-copy" => {
+            if let Some(path_str) = params.get("path") {
+                let src = std::path::PathBuf::from(path_str);
+                if src.exists() {
+                    let app_c = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        #[cfg(target_os = "windows")]
+                        {
+                            let hwnd = app_c
+                                .get_webview_window("main")
+                                .and_then(|w| w.hwnd().ok())
+                                .map(|h| h.0)
+                                .unwrap_or(std::ptr::null_mut());
+                            let default_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("Dokumen.pdf");
+                            let init_dir = LAST_SAVE_DIR
+                                .lock()
+                                .unwrap()
+                                .clone()
+                                .filter(|p| p.is_dir())
+                                .unwrap_or_else(|| src.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
+                            if let Some(dest) = show_windows_save_dialog(hwnd, &init_dir, default_name) {
+                                if let Some(parent) = dest.parent() {
+                                    *LAST_SAVE_DIR.lock().unwrap() = Some(parent.to_path_buf());
+                                }
+                                if std::fs::copy(&src, &dest).is_ok() {
+                                    *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(dest.clone());
+                                    if let Some(mw) = app_c.get_webview_window("main") {
+                                        let _ = mw.eval("if(typeof window.waliteCloseDownloadModal==='function') window.waliteCloseDownloadModal();");
+                                    }
+                                    if SHOW_DOWNLOAD_NOTIF.load(Ordering::SeqCst) {
+                                        show_download_finished_toast(&app_c, &dest);
+                                    }
+                                }
+                            } else if let Some(mw) = app_c.get_webview_window("main") {
+                                let _ = mw.eval("var s=document.getElementById('walite-dl-status');if(s)s.textContent='Penyimpanan dibatalkan.';");
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -1466,14 +1832,45 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
                         "downloadNotif" => {
                             SHOW_DOWNLOAD_NOTIF.store(bool_val, Ordering::SeqCst);
                         }
+                        "openInAppPdf" => {
+                            OPEN_INAPP_PDF_VIEWER.store(bool_val, Ordering::SeqCst);
+                        }
+                        "quickReply" => {
+                            QUICK_REPLY_ENABLED.store(bool_val, Ordering::SeqCst);
+                        }
                         "autoStart" => {
                             set_run_on_startup(bool_val);
                         }
-                        "experimentalQuickReply" => {
-                            EXPERIMENTAL_QUICK_REPLY.store(bool_val, Ordering::SeqCst);
+                        "autoUpdate" => {
+                            AUTO_UPDATE_ENABLED.store(bool_val, Ordering::SeqCst);
                         }
                         _ => {}
                     }
+                }
+            }
+        }
+        "check-update" => {
+            let manual = params.get("manual").map(|v| v == "true").unwrap_or(false);
+            if manual || AUTO_UPDATE_ENABLED.load(Ordering::SeqCst) {
+                check_github_latest_release(app, manual);
+            }
+        }
+        "install-update" => {
+            let url = params.get("url").map(|s| s.as_str()).unwrap_or("");
+            let filename = params.get("filename").map(|s| s.as_str()).unwrap_or("");
+            let html_url = params.get("htmlUrl").map(|s| s.as_str()).unwrap_or("");
+            download_and_install_update(app, url, filename, html_url);
+        }
+        "set-zoom" => {
+            if let Some(level_str) = params.get("level") {
+                if let Ok(level) = level_str.parse::<f64>() {
+                    let clamped = level.clamp(0.5, 2.0);
+                    let app_z = app.clone();
+                    let _ = app.run_on_main_thread(move || {
+                        if let Some(mw) = app_z.get_webview_window("main") {
+                            let _ = mw.set_zoom(clamped);
+                        }
+                    });
                 }
             }
         }
@@ -1482,34 +1879,36 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
     true
 }
 
+fn graceful_force_quit(app: &tauri::AppHandle) {
+    IS_QUITTING.store(true, Ordering::SeqCst);
+    // Safety net: guarantee exit within 300ms even if WebView2 COM STA hangs
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        std::process::exit(0);
+    });
+    let app_h = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        for (_, child) in app_h.webviews() {
+            let _ = child.close();
+        }
+        for (_, window) in app_h.webview_windows() {
+            let _ = window.destroy();
+        }
+        app_h.exit(0);
+    });
+}
+
 #[tauri::command]
-fn walite_action(
+async fn walite_action(
     app: tauri::AppHandle,
     action: String,
-    title: Option<String>,
-    body: Option<String>,
-    icon: Option<String>,
-    tag: Option<String>,
-    text: Option<String>,
-    path: Option<String>,
-    key: Option<String>,
-    val: Option<String>,
-    caller: Option<String>,
-    msg: Option<String>,
+    params: Option<std::collections::HashMap<String, String>>,
 ) {
-    let mut params = std::collections::HashMap::new();
-    if let Some(t) = title { params.insert("title".to_string(), t); }
-    if let Some(b) = body { params.insert("body".to_string(), b); }
-    if let Some(i) = icon { params.insert("icon".to_string(), i); }
-    if let Some(g) = tag { params.insert("tag".to_string(), g); }
-    if let Some(x) = text { params.insert("text".to_string(), x); }
-    if let Some(p) = path { params.insert("path".to_string(), p); }
-    if let Some(k) = key { params.insert("key".to_string(), k); }
-    if let Some(v) = val { params.insert("val".to_string(), v); }
-    if let Some(c) = caller { params.insert("caller".to_string(), c); }
-    if let Some(m) = msg { params.insert("msg".to_string(), m); }
-
-    handle_action_map(&app, &action, &params);
+    let map = params.unwrap_or_default();
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        handle_action_map(&app, &action, &map);
+    })
+    .await;
 }
 
 fn handle_walite_action(app: &tauri::AppHandle, url: &Url) -> bool {
@@ -1529,13 +1928,7 @@ fn handle_walite_action(app: &tauri::AppHandle, url: &Url) -> bool {
 
 #[cfg(target_os = "windows")]
 fn ensure_webview_pdf_preferences() {
-    let base_dirs = vec![
-        get_persistent_data_dir().join("EBWebView"),
-        get_persistent_data_dir()
-            .parent()
-            .map(|p| p.join("data_account2").join("EBWebView"))
-            .unwrap_or_else(|| get_persistent_data_dir().join("account2").join("EBWebView")),
-    ];
+    let base_dirs = vec![get_persistent_data_dir().join("EBWebView")];
 
     for base_dir in base_dirs {
         let default_dir = base_dir.join("Default");
@@ -1572,6 +1965,70 @@ fn test_url_parse() {
     for (k, v) in u.query_pairs() {
         println!("query: {} = {}", k, v);
     }
+}
+
+#[test]
+fn test_pdf_url_derivation() {
+    let p = std::path::Path::new("C:\\Users\\Vianto\\Downloads\\3a. Distribusi Frekuensi.pdf");
+    let u = Url::from_file_path(p).unwrap();
+    assert_eq!(u.scheme(), "file");
+    assert!(is_allowed_internal_url(&u));
+
+    let _check = |main_win: &tauri::WebviewWindow, url: Url| {
+        let win = main_win.as_ref().window();
+        let builder = tauri::webview::WebviewBuilder::new("pdf_child", WebviewUrl::External(url));
+        let _ = win.add_child(
+            builder,
+            tauri::LogicalPosition::new(0.0, 50.0),
+            tauri::LogicalSize::new(800.0, 600.0),
+        );
+    };
+}
+
+#[test]
+fn test_winrt_tag_hash_length() {
+    use std::hash::{Hash, Hasher};
+    let long_tag = "false_62812345678901234567890@g.us_3EB0ABCDEF1234567890ABCDEF1234567890";
+    let long_title = "Grup Diskusi Proyek Sangat Panjang Sekali Nama Grupnya";
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    long_tag.hash(&mut hasher);
+    long_title.hash(&mut hasher);
+    let win_tag = format!("wl_m_{:x}", hasher.finish());
+    assert!(win_tag.len() <= 64);
+    assert!(win_tag.starts_with("wl_m_"));
+}
+
+#[test]
+fn test_escape_js_str() {
+    let input = "Budi's \"Reply\"\nLine2\\Path";
+    let escaped = escape_js_str(input);
+    assert!(!escaped.contains('\n'));
+    assert!(escaped.contains("\\'"));
+    assert!(escaped.contains("\\\""));
+    assert!(escaped.contains("\\\\"));
+}
+
+#[test]
+fn test_semver_comparison() {
+    assert!(is_newer_version("v0.2.1", "0.2.0"));
+    assert!(is_newer_version("0.3.0", "0.2.9"));
+    assert!(is_newer_version("1.0.0", "0.9.9"));
+    assert!(!is_newer_version("v0.2.0", "0.2.0"));
+    assert!(!is_newer_version("0.1.9", "0.2.0"));
+}
+
+fn is_run_on_startup_enabled() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+        let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+        if let Ok(key) = hkcu.open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run") {
+            let val: Result<String, _> = key.get_value("WaLite");
+            return val.is_ok();
+        }
+    }
+    false
 }
 
 fn set_run_on_startup(enable: bool) {
@@ -1630,7 +2087,7 @@ fn init_windows_app_identity() {
             }
         }
 
-        // Also create/update Start Menu shortcuts so Action Center displays "WaLite" with icon
+        // Also create/update Start Menu shortcut so Action Center displays "WaLite" with icon
         if let (Ok(exe), Ok(appdata)) = (std::env::current_exe(), std::env::var("APPDATA")) {
             let programs = std::path::PathBuf::from(appdata)
                 .join("Microsoft")
@@ -1638,17 +2095,17 @@ fn init_windows_app_identity() {
                 .join("Start Menu")
                 .join("Programs");
             let lnk = programs.join("WaLite.lnk");
-            let lnk_task = programs.join("WaLite - Obrolan Baru.lnk");
-            if !lnk.exists() || !lnk_task.exists() {
+            let stale_lnk = programs.join("WaLite - Obrolan Baru.lnk");
+            if stale_lnk.exists() {
+                let _ = std::fs::remove_file(&stale_lnk);
+            }
+            if !lnk.exists() {
                 use std::os::windows::process::CommandExt;
                 const CREATE_NO_WINDOW: u32 = 0x08000000;
                 let ps = format!(
-                    "$w = New-Object -ComObject WScript.Shell; \
-                     if (-not (Test-Path '{0}')) {{ $s = $w.CreateShortcut('{0}'); $s.TargetPath = '{1}'; $s.Save(); }} \
-                     if (-not (Test-Path '{2}')) {{ $t = $w.CreateShortcut('{2}'); $t.TargetPath = '{1}'; $t.Arguments = '--eval=if(window.waliteOpenDirectChat)window.waliteOpenDirectChat();'; $t.Description = 'Buka Obrolan WhatsApp Baru'; $t.Save(); }}",
+                    "$w = New-Object -ComObject WScript.Shell; $s = $w.CreateShortcut('{0}'); $s.TargetPath = '{1}'; $s.Save();",
                     lnk.display(),
-                    exe.display(),
-                    lnk_task.display()
+                    exe.display()
                 );
                 let _ = std::process::Command::new("powershell")
                     .args(["-NoProfile", "-NonInteractive", "-Command", &ps])
@@ -1887,9 +2344,8 @@ fn main() {
                 .data_directory(data_dir)
                 .additional_browser_args(BROWSER_ARGS)
                 .disable_drag_drop_handler()
-                .initialization_script(include_str!("../wa-privacy-panel.js"))
-                .initialization_script(include_str!("../wa-zapzap-features.js"))
-                .initialization_script(include_str!("../wa-download-manager.js"));
+                .initialization_script(include_str!("../wa-download-manager.js"))
+                .initialization_script(include_str!("../wa-privacy-settings.js"));
 
             #[cfg(target_os = "windows")]
             {
@@ -1905,13 +2361,6 @@ fn main() {
                 builder = builder.user_agent(
                     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
                 );
-            }
-
-            #[cfg(target_os = "windows")]
-            {
-                let _ = std::process::Command::new("ie4uinit.exe")
-                    .arg("-show")
-                    .spawn();
             }
 
             #[cfg(target_os = "windows")]
@@ -1989,7 +2438,7 @@ fn main() {
                 NewWindowResponse::Deny
             });
 
-            // Download handler: save to user's download folder
+            // Download handler: save directly to Downloads folder (modeled on Official WhatsApp Desktop MediaDownloadManager)
             let app_handle_dl = app_handle.clone();
             builder = builder.on_download(move |webview, event| {
                 match event {
@@ -2025,39 +2474,6 @@ fn main() {
                                     })
                             });
 
-                        let ask_save_as = ALWAYS_ASK_SAVE_AS.load(Ordering::SeqCst);
-
-                        #[cfg(target_os = "windows")]
-                        if ask_save_as {
-                            let hwnd = webview
-                                .window()
-                                .hwnd()
-                                .map(|h| h.0)
-                                .unwrap_or(std::ptr::null_mut());
-                            let initial_dir = {
-                                let last = LAST_SAVE_DIR.lock().unwrap();
-                                last.as_ref()
-                                    .filter(|p| p.is_dir())
-                                    .cloned()
-                                    .unwrap_or_else(|| dl_dir.clone())
-                            };
-
-                            if let Some(chosen_path) =
-                                show_windows_save_dialog(hwnd, &initial_dir, &file_name)
-                            {
-                                if let Some(parent) = chosen_path.parent() {
-                                    let mut last = LAST_SAVE_DIR.lock().unwrap();
-                                    *last = Some(parent.to_path_buf());
-                                }
-                                *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(chosen_path.clone());
-                                *destination = chosen_path;
-                                return true;
-                            } else {
-                                // User cancelled the Save As dialog
-                                return false;
-                            }
-                        }
-
                         let fallback_path = get_unique_download_path(&dl_dir, &file_name);
                         *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(fallback_path.clone());
                         *destination = fallback_path;
@@ -2066,9 +2482,90 @@ fn main() {
                     DownloadEvent::Finished { url: _, path, success } => {
                         let chosen = LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap().take();
                         let final_path = path.or(chosen);
-                        if success && SHOW_DOWNLOAD_NOTIF.load(Ordering::SeqCst) {
+                        let _ = webview.eval("if(typeof window.waliteCloseStuckPdfOverlay==='function') window.waliteCloseStuckPdfOverlay();");
+                        if success {
                             if let Some(saved_path) = final_path {
-                                show_download_finished_toast(&app_handle_dl, &saved_path);
+                                *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(saved_path.clone());
+                                let is_pdf = saved_path
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.eq_ignore_ascii_case("pdf"))
+                                    .unwrap_or(false);
+
+                                if is_pdf && OPEN_INAPP_PDF_VIEWER.load(Ordering::SeqCst) {
+                                    open_in_app_pdf_viewer(&app_handle_dl, &saved_path);
+                                } else if ALWAYS_ASK_SAVE_AS.load(Ordering::SeqCst) {
+                                    let app_c = app_handle_dl.clone();
+                                    let src = saved_path.clone();
+                                    let _ = app_handle_dl.run_on_main_thread(move || {
+                                        #[cfg(target_os = "windows")]
+                                        {
+                                            let hwnd = app_c
+                                                .get_webview_window("main")
+                                                .and_then(|w| w.hwnd().ok())
+                                                .map(|h| h.0)
+                                                .unwrap_or(std::ptr::null_mut());
+                                            let file_name = src.file_name().and_then(|n| n.to_str()).unwrap_or("download");
+                                            let init_dir = LAST_SAVE_DIR
+                                                .lock()
+                                                .unwrap()
+                                                .clone()
+                                                .filter(|p| p.is_dir())
+                                                .unwrap_or_else(|| src.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
+                                            if let Some(chosen_dest) = show_windows_save_dialog(hwnd, &init_dir, file_name) {
+                                                if let Some(parent) = chosen_dest.parent() {
+                                                    *LAST_SAVE_DIR.lock().unwrap() = Some(parent.to_path_buf());
+                                                }
+                                                let final_dest = if std::fs::rename(&src, &chosen_dest).is_ok() {
+                                                    chosen_dest
+                                                } else if std::fs::copy(&src, &chosen_dest).is_ok() {
+                                                    let _ = std::fs::remove_file(&src);
+                                                    chosen_dest
+                                                } else {
+                                                    src.clone()
+                                                };
+                                                *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(final_dest.clone());
+                                                if SHOW_DOWNLOAD_NOTIF.load(Ordering::SeqCst) {
+                                                    show_download_finished_toast(&app_c, &final_dest);
+                                                }
+                                            } else if let Some(mw) = app_c.get_webview_window("main") {
+                                                let fn_str = src.file_name().and_then(|n| n.to_str()).unwrap_or("Berkas");
+                                                let fsize = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+                                                let js = format!(
+                                                    "if(typeof window.waliteShowDownloadModal==='function') window.waliteShowDownloadModal('{}','{}',{});",
+                                                    escape_js_str(fn_str),
+                                                    escape_js_str(&src.to_string_lossy()),
+                                                    fsize
+                                                );
+                                                let _ = mw.eval(&js);
+                                            }
+                                        }
+                                        #[cfg(not(target_os = "windows"))]
+                                        {
+                                            if let Some(mw) = app_c.get_webview_window("main") {
+                                                let fn_str = src.file_name().and_then(|n| n.to_str()).unwrap_or("Berkas");
+                                                let fsize = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+                                                let js = format!(
+                                                    "if(typeof window.waliteShowDownloadModal==='function') window.waliteShowDownloadModal('{}','{}',{});",
+                                                    escape_js_str(fn_str),
+                                                    escape_js_str(&src.to_string_lossy()),
+                                                    fsize
+                                                );
+                                                let _ = mw.eval(&js);
+                                            }
+                                        }
+                                    });
+                                } else {
+                                    let fname = saved_path.file_name().and_then(|n| n.to_str()).unwrap_or("Berkas");
+                                    let fsize = std::fs::metadata(&saved_path).map(|m| m.len()).unwrap_or(0);
+                                    let js = format!(
+                                        "if(typeof window.waliteShowDownloadModal==='function') window.waliteShowDownloadModal('{}','{}',{});",
+                                        escape_js_str(fname),
+                                        escape_js_str(&saved_path.to_string_lossy()),
+                                        fsize
+                                    );
+                                    let _ = webview.eval(&js);
+                                }
                             }
                         }
                         true
@@ -2097,17 +2594,183 @@ fn main() {
             let window_clone = window.clone();
             window.on_window_event(move |event| {
                 match event {
-                    WindowEvent::Focused(focused) => {
-                        if *focused && IS_PIP_MODE.load(Ordering::SeqCst) {
-                            restore_from_pip_mode(&window_clone);
-                        }
-                    }
-                    WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                    WindowEvent::Moved(_) => {
                         save_window_state(&window_clone);
+                    }
+                    WindowEvent::Resized(_) => {
+                        save_window_state(&window_clone);
+                        resize_in_app_pdf_viewer(&window_clone);
                     }
                     _ => {}
                 }
             });
+
+            #[cfg(target_os = "windows")]
+            {
+                let app_win = app_handle.clone();
+                let _ = window.with_webview(move |wv| unsafe {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::{
+                        ICoreWebView2Settings3, ICoreWebView2_24, COREWEBVIEW2_KEY_EVENT_KIND,
+                        COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
+                        COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
+                        COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+                    };
+                    use webview2_com::{
+                        take_pwstr, AcceleratorKeyPressedEventHandler,
+                        NotificationReceivedEventHandler,
+                    };
+                    use windows::core::{Interface, PWSTR};
+                    use windows::Win32::UI::Input::KeyboardAndMouse::{
+                        GetKeyState, VK_CONTROL, VK_F12, VK_F5, VK_MENU, VK_SHIFT,
+                    };
+
+                    let controller = wv.controller();
+                    if let Ok(core) = controller.CoreWebView2() {
+                        if let Ok(settings) = core.Settings() {
+                            if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                                let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                            }
+                        }
+
+                        // Native WebView2 NotificationReceived bridge (catches ServiceWorker notifications)
+                        if let Ok(core24) = core.cast::<ICoreWebView2_24>() {
+                            let app_notif = app_win.clone();
+                            let mut notif_token = 0i64;
+                            let _ = core24.add_NotificationReceived(
+                                &NotificationReceivedEventHandler::create(Box::new(move |_, args| {
+                                    let Some(args) = args else {
+                                        return Ok(());
+                                    };
+                                    if let Ok(notif) = args.Notification() {
+                                        let mut title_ptr = PWSTR::null();
+                                        let mut body_ptr = PWSTR::null();
+                                        let mut tag_ptr = PWSTR::null();
+                                        let _ = notif.Title(&mut title_ptr);
+                                        let _ = notif.Body(&mut body_ptr);
+                                        let _ = notif.Tag(&mut tag_ptr);
+                                        let title = if !title_ptr.is_null() {
+                                            take_pwstr(title_ptr)
+                                        } else {
+                                            String::new()
+                                        };
+                                        let body = if !body_ptr.is_null() {
+                                            take_pwstr(body_ptr)
+                                        } else {
+                                            String::new()
+                                        };
+                                        let tag = if !tag_ptr.is_null() {
+                                            take_pwstr(tag_ptr)
+                                        } else {
+                                            String::new()
+                                        };
+
+                                        let _ = args.SetHandled(true);
+                                        let _ = notif.ReportShown();
+
+                                        let clean_title = title.trim();
+                                        let clean_body = body.trim();
+                                        let tag_lower = tag.to_lowercase();
+                                        let body_lower = clean_body.to_lowercase();
+                                        let is_call = tag_lower.contains("call")
+                                            || tag_lower.contains("voip")
+                                            || body_lower.contains("panggilan suara masuk")
+                                            || body_lower.contains("panggilan video masuk")
+                                            || body_lower.contains("incoming voice call")
+                                            || body_lower.contains("incoming video call");
+                                        if is_call {
+                                            let caller = if clean_title.is_empty() {
+                                                "Kontak WhatsApp"
+                                            } else {
+                                                clean_title
+                                            };
+                                            show_incoming_call_toast(&app_notif, caller);
+                                        } else if !clean_body.is_empty() {
+                                            let disp = if clean_title.is_empty() {
+                                                "WhatsApp"
+                                            } else {
+                                                clean_title
+                                            };
+                                            if let Some(mw) = app_notif.get_webview_window("main") {
+                                                let sw_js = format!(
+                                                    "if(typeof window.__walite_on_sw_notification==='function') window.__walite_on_sw_notification('{}','{}','{}');",
+                                                    escape_js_str(disp),
+                                                    escape_js_str(clean_body),
+                                                    escape_js_str(&tag)
+                                                );
+                                                let _ = mw.eval(&sw_js);
+                                            }
+                                        }
+                                    }
+                                    Ok(())
+                                })),
+                                &mut notif_token,
+                            );
+                        }
+                    }
+
+                    // Native AcceleratorKeyPressed handler: guarantees Ctrl+H opens Settings
+                    // before WebView2 History accelerator or page handlers can swallow it.
+                    let app_acc = app_win.clone();
+                    let mut acc_token = 0i64;
+                    let _ = controller.add_AcceleratorKeyPressed(
+                        &AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
+                            let Some(args) = args else {
+                                return Ok(());
+                            };
+                            let mut kind = COREWEBVIEW2_KEY_EVENT_KIND::default();
+                            let _ = args.KeyEventKind(&mut kind);
+                            if kind != COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN
+                                && kind != COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN
+                            {
+                                return Ok(());
+                            }
+                            let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
+                            let _ = args.PhysicalKeyStatus(&mut status);
+                            if status.WasKeyDown.as_bool() {
+                                return Ok(());
+                            }
+                            let mut vk = 0u32;
+                            let _ = args.VirtualKey(&mut vk);
+
+                            let ctrl_down = GetKeyState(VK_CONTROL.0 as i32) < 0;
+                            let alt_down = GetKeyState(VK_MENU.0 as i32) < 0;
+                            let shift_down = GetKeyState(VK_SHIFT.0 as i32) < 0;
+
+                            // Ctrl + H -> Toggle WaLite Settings Modal
+                            if vk == 0x48 && ctrl_down && !alt_down && !shift_down {
+                                let _ = args.SetHandled(true);
+                                let app_s = app_acc.clone();
+                                let _ = app_acc.run_on_main_thread(move || {
+                                    if let Some(mw) = app_s.get_webview_window("main") {
+                                        let _ = mw.eval("if(typeof window.waliteOpenSettings==='function') window.waliteOpenSettings();");
+                                    }
+                                });
+                            } else if vk == VK_F12.0 as u32 && !ctrl_down && !alt_down && !shift_down {
+                                let _ = args.SetHandled(true);
+                                let app_d = app_acc.clone();
+                                let _ = app_acc.run_on_main_thread(move || {
+                                    if let Some(mw) = app_d.get_webview_window("main") {
+                                        mw.open_devtools();
+                                    }
+                                });
+                            } else if (vk == VK_F5.0 as u32 || (vk == 0x52 && ctrl_down))
+                                && !alt_down
+                                && !shift_down
+                            {
+                                let _ = args.SetHandled(true);
+                                let app_r = app_acc.clone();
+                                let _ = app_acc.run_on_main_thread(move || {
+                                    if let Some(mw) = app_r.get_webview_window("main") {
+                                        let _ = mw.eval("window.location.reload();");
+                                    }
+                                });
+                            }
+                            Ok(())
+                        })),
+                        &mut acc_token,
+                    );
+                });
+            }
 
             #[cfg(target_os = "linux")]
             {
@@ -2221,37 +2884,31 @@ fn main() {
                 }
             }
 
-            // System tray setup
+            // System tray setup (Modeled on Official WhatsApp Desktop Windows TrayIconManager + WaLite Settings)
             let open_item = MenuItem::with_id(app, "open", "Buka WaLite", true, None::<&str>)?;
-            let new_chat_item = MenuItem::with_id(app, "new_chat", "Obrolan Baru (Ctrl+M)", true, None::<&str>)?;
-            let settings_item = MenuItem::with_id(app, "settings", "Pengaturan (Ctrl+P)", true, None::<&str>)?;
-            let devtools_item = MenuItem::with_id(app, "devtools", "Inspect / DevTools (F12)", true, None::<&str>)?;
-            let test_item = MenuItem::with_id(app, "test_notif", "🔔 Uji Coba Notifikasi", true, None::<&str>)?;
+            let settings_item = MenuItem::with_id(app, "settings", "Pengaturan (Ctrl+H)", true, None::<&str>)?;
+            let reload_item = MenuItem::with_id(app, "reload", "Muat Ulang", true, None::<&str>)?;
+            let autostart_item = CheckMenuItem::with_id(
+                app,
+                "toggle_autostart",
+                "Jalankan Saat Windows Menyala",
+                true,
+                is_run_on_startup_enabled(),
+                None::<&str>,
+            )?;
             let quit_item = MenuItem::with_id(app, "quit", "Keluar", true, None::<&str>)?;
-            let tray_menu = Menu::with_items(app, &[&open_item, &new_chat_item, &settings_item, &devtools_item, &test_item, &quit_item])?;
+            let tray_menu = Menu::with_items(app, &[&open_item, &settings_item, &reload_item, &autostart_item, &quit_item])?;
 
+            let autostart_item_clone = autostart_item.clone();
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
-                .on_menu_event(|app, event| match event.id.as_ref() {
+                .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open" => {
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
-                        }
-                    }
-                    "new_chat" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            let _ = window.show();
-                            let _ = window.unminimize();
-                            let _ = window.set_focus();
-                            let _ = window.eval("if(typeof window.waliteOpenDirectChat==='function') window.waliteOpenDirectChat();");
-                        }
-                    }
-                    "devtools" => {
-                        if let Some(window) = app.get_webview_window("main") {
-                            window.open_devtools();
                         }
                     }
                     "settings" => {
@@ -2262,20 +2919,18 @@ fn main() {
                             let _ = window.eval("if(typeof window.waliteOpenSettings==='function') window.waliteOpenSettings();");
                         }
                     }
-                    "test_notif" => {
-                        show_native_message_notification(
-                            app,
-                            "Budi Santoso",
-                            "Halo! Ketik teks balasan di kolom bawah lalu klik Kirim.",
-                            "test-notif"
-                        );
+                    "reload" => {
+                        if let Some(window) = app.get_webview_window("main") {
+                            let _ = window.eval("window.location.reload();");
+                        }
+                    }
+                    "toggle_autostart" => {
+                        let next_state = !is_run_on_startup_enabled();
+                        set_run_on_startup(next_state);
+                        let _ = autostart_item_clone.set_checked(next_state);
                     }
                     "quit" => {
-                        IS_QUITTING.store(true, Ordering::SeqCst);
-                        for (_, window) in app.webview_windows() {
-                            let _ = window.destroy();
-                        }
-                        app.exit(0);
+                        graceful_force_quit(app);
                     }
                     _ => {}
                 })
