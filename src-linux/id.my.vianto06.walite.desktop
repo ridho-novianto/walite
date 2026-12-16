@@ -1,9 +1,13 @@
 [Desktop Entry]
-Name=WaLite
-Comment=Lightweight, secure, and privacy-focused WhatsApp Web client
-Exec=/run/media/veinnn/PENS/Project/apps/walite/src-linux/run.sh
-Icon=/run/media/veinnn/PENS/Project/apps/walite/src-tauri/icons/icon.png
-Terminal=false
 Type=Application
+Version=1.0
+Name=WaLite
+GenericName=WhatsApp Web Desktop
+Comment=Lightweight, fast, and privacy-focused WhatsApp Web client
+Exec=walite %U
+Icon=id.my.vianto06.walite
+Terminal=false
 Categories=Network;InstantMessaging;Chat;
+Keywords=whatsapp;chat;messaging;walite;
 StartupWMClass=WaLite
+StartupNotify=true

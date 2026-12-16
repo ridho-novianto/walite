@@ -21,6 +21,7 @@ static LAST_CHOSEN_DOWNLOAD_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
 static LAST_ACTION_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 static LAST_REPLY_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
 static LAST_NOTIF_STAMP: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+static CACHED_RELEASE_INFO: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 static IS_CALL_ACTIVE: AtomicBool = AtomicBool::new(false);
 static IS_QUITTING: AtomicBool = AtomicBool::new(false);
 #[cfg(target_os = "windows")]
@@ -894,23 +895,194 @@ fn restore_and_focus_window(win: &tauri::WebviewWindow) {
 }
 
 static LAST_CALLER_NAME: Mutex<String> = Mutex::new(String::new());
+static LAST_CALL_LABEL: Mutex<String> = Mutex::new(String::new());
+static CALL_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
+fn is_call_end_or_missed(lower_body: &str, lower_tag: &str) -> bool {
+    lower_tag.contains("missed")
+        || lower_tag.contains("call_log")
+        || lower_tag.contains("call-end")
+        || lower_body.contains("tak terjawab")
+        || lower_body.contains("tidak terjawab")
+        || lower_body.contains("missed ")
+        || lower_body.starts_with("missed")
+        || lower_body.contains("panggilan berakhir")
+        || lower_body.contains("call ended")
+        || lower_body.contains("ditolak")
+        || lower_body.contains("declined")
+}
+
+fn starts_with_call_phrase(trimmed: &str, phrase: &str) -> bool {
+    if !trimmed.starts_with(phrase) {
+        return false;
+    }
+    let rest = trimmed[phrase.len()..].trim_start();
+    rest.is_empty()
+        || rest.starts_with("...")
+        || rest.starts_with('…')
+        || rest.starts_with("masuk")
+        || rest.starts_with("dari ")
+        || rest.starts_with("from ")
+        || rest.starts_with("berlangsung")
+        || rest.starts_with("sedang")
+        || rest.starts_with("started")
+        || rest.starts_with("incoming")
+        || rest.starts_with('(')
+        || rest.starts_with('-')
+        || rest.starts_with('·')
+        || rest.starts_with('•')
+}
+
+fn detect_incoming_call_label(title: &str, body: &str, tag: &str) -> Option<&'static str> {
+    let title_lower = title.trim().to_lowercase();
+    let body_lower = body.trim().to_lowercase();
+    let tag_lower = tag.trim().to_lowercase();
+
+    if is_call_end_or_missed(&body_lower, &tag_lower) {
+        return None;
+    }
+
+    let trimmed_body = body_lower
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .trim();
+
+    let tag_is_call = tag_lower.contains("incoming-call")
+        || tag_lower.contains("incoming_call")
+        || tag_lower.contains("group-call")
+        || tag_lower.contains("group_call")
+        || tag_lower.contains("video-call")
+        || tag_lower.contains("video_call")
+        || tag_lower.contains("voice-call")
+        || tag_lower.contains("voice_call")
+        || tag_lower.contains("voip")
+        || tag_lower.contains("ringing")
+        || tag_lower.contains("call");
+
+    let explicit_phrase = body_lower.contains("panggilan suara masuk")
+        || body_lower.contains("panggilan video masuk")
+        || body_lower.contains("panggilan grup masuk")
+        || body_lower.contains("panggilan suara grup masuk")
+        || body_lower.contains("panggilan video grup masuk")
+        || body_lower.contains("panggilan grup suara masuk")
+        || body_lower.contains("panggilan grup video masuk")
+        || body_lower.contains("panggilan whatsapp masuk")
+        || body_lower.contains("panggilan masuk")
+        || body_lower.contains("mengundang anda ke panggilan")
+        || body_lower.contains("mengundang anda untuk bergabung ke panggilan")
+        || body_lower.contains("mengundang ke panggilan")
+        || body_lower.contains("sedang menelepon")
+        || body_lower.contains("menelepon anda")
+        || body_lower.contains("incoming voice call")
+        || body_lower.contains("incoming video call")
+        || body_lower.contains("incoming group call")
+        || body_lower.contains("incoming group voice call")
+        || body_lower.contains("incoming group video call")
+        || body_lower.contains("incoming whatsapp call")
+        || body_lower.contains("incoming call")
+        || body_lower.contains("invited you to a call")
+        || body_lower.contains("invited you to a group call")
+        || body_lower.contains("invited you to a video call")
+        || body_lower.contains("invited you to a voice call")
+        || body_lower.contains("invited you to a group video call")
+        || body_lower.contains("invited you to a group voice call")
+        || body_lower.contains("invited you to join a call")
+        || body_lower.contains("invited you to join a group call")
+        || body_lower.contains("is calling you")
+        || body_lower.contains("is video calling");
+
+    let short_label_match = body_lower.len() <= 90
+        && [
+            "panggilan video grup",
+            "panggilan suara grup",
+            "panggilan grup video",
+            "panggilan grup suara",
+            "panggilan video",
+            "panggilan suara",
+            "panggilan grup",
+            "panggilan whatsapp",
+            "panggilan berlangsung",
+            "panggilan grup berlangsung",
+            "group video call",
+            "group voice call",
+            "group call",
+            "video call",
+            "voice call",
+            "whatsapp video call",
+            "whatsapp voice call",
+            "whatsapp call",
+            "ongoing group call",
+        ]
+        .iter()
+        .any(|p| starts_with_call_phrase(trimmed_body, p));
+
+    if !tag_is_call && !explicit_phrase && !short_label_match {
+        return None;
+    }
+
+    let is_video = body_lower.contains("video")
+        || tag_lower.contains("video")
+        || title_lower.contains("panggilan video")
+        || title_lower.contains("video call");
+    let is_group = body_lower.contains("grup")
+        || body_lower.contains("group")
+        || tag_lower.contains("group")
+        || tag_lower.contains("grup")
+        || tag_lower.contains("@g.us");
+
+    let label = match (is_video, is_group) {
+        (true, true) => "Panggilan Video Grup Masuk",
+        (false, true) => "Panggilan Suara Grup Masuk",
+        (true, false) => "Panggilan Video Masuk",
+        (false, false) => {
+            if body_lower.contains("suara") || body_lower.contains("voice") {
+                "Panggilan Suara Masuk"
+            } else {
+                "Panggilan WhatsApp Masuk"
+            }
+        }
+    };
+    Some(label)
+}
+
+fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str, call_label: &str) {
+    let resolved_label = if call_label.trim().is_empty() {
+        "Panggilan WhatsApp Masuk"
+    } else {
+        call_label.trim()
+    };
+    let seq: u64;
     {
         let mut state = CURRENT_CALL_STATE.lock().unwrap();
         let mut last_caller = LAST_CALLER_NAME.lock().unwrap();
+        let mut last_label = LAST_CALL_LABEL.lock().unwrap();
         if *state == CallState::Ringing {
-            // Update toast if we previously only had the generic fallback and now have the real caller name
-            if last_caller.as_str() == "Kontak WhatsApp" && caller != "Kontak WhatsApp" && !caller.trim().is_empty() {
-                *last_caller = caller.to_string();
+            // Update toast if we previously only had generic fallback caller/label and now have richer info
+            let caller_improved = last_caller.as_str() == "Kontak WhatsApp"
+                && caller != "Kontak WhatsApp"
+                && !caller.trim().is_empty();
+            let label_improved = last_label.as_str() == "Panggilan WhatsApp Masuk"
+                && resolved_label != "Panggilan WhatsApp Masuk";
+            if caller_improved || label_improved {
+                if caller_improved {
+                    *last_caller = caller.to_string();
+                }
+                if label_improved {
+                    *last_label = resolved_label.to_string();
+                }
+                seq = CALL_SEQ.load(Ordering::SeqCst);
             } else {
                 return;
             }
         } else {
             *state = CallState::Ringing;
             *last_caller = caller.to_string();
+            *last_label = resolved_label.to_string();
+            seq = CALL_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         }
     }
+
+    let caller_effective = LAST_CALLER_NAME.lock().unwrap().clone();
+    let label_effective = LAST_CALL_LABEL.lock().unwrap().clone();
 
     #[cfg(target_os = "windows")]
     {
@@ -920,7 +1092,8 @@ fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
             }
         }
         let app_c = app.clone();
-        let caller_c = caller.to_string();
+        let caller_c = caller_effective.clone();
+        let label_c = label_effective.clone();
         std::thread::spawn(move || {
             use winrt_toast_reborn::{Action, ActivatedAction, Text, Toast, ToastManager};
             const APP_ID: &str = "id.my.vianto06.walite";
@@ -931,7 +1104,7 @@ fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
                 .launch("open")
                 .scenario(winrt_toast_reborn::Scenario::IncomingCall)
                 .text1(&caller_c)
-                .text2(Text::new("Panggilan WhatsApp Masuk"));
+                .text2(Text::new(&label_c));
             toast.action(Action::new("Jawab", "accept_call", ""));
             toast.action(Action::new("Tolak", "decline_call", ""));
 
@@ -989,13 +1162,14 @@ fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
             }
         }
         let app_c = app.clone();
-        let caller_c = caller.to_string();
+        let caller_c = caller_effective.clone();
+        let label_c = label_effective.clone();
         std::thread::spawn(move || {
             let replaces = linux_dbus::ACTIVE_CALL_NOTIF_ID.load(Ordering::SeqCst);
             let nid = linux_dbus::send_notification(
                 replaces,
                 &caller_c,
-                "Panggilan WhatsApp Masuk",
+                &label_c,
                 vec!["accept_call", "Jawab", "decline_call", "Tolak", "default", "Buka WaLite"],
                 2,
                 "call.incoming",
@@ -1030,18 +1204,18 @@ fn show_incoming_call_toast(app: &tauri::AppHandle, caller: &str) {
     {
         use tauri_plugin_notification::NotificationExt;
         let _ = app.notification().builder()
-            .title(caller)
-            .body("Panggilan WhatsApp Masuk")
+            .title(&caller_effective)
+            .body(&label_effective)
             .show();
     }
 
-    // 35-second timeout watchdog to clean up missed incoming call toast
+    // 35-second timeout watchdog to clean up missed incoming call toast (guarded by CALL_SEQ)
     let app_wd = app.clone();
-    let caller_wd = caller.to_string();
+    let caller_wd = caller_effective;
     tauri::async_runtime::spawn_blocking(move || {
         std::thread::sleep(std::time::Duration::from_secs(35));
         let mut state = CURRENT_CALL_STATE.lock().unwrap();
-        if *state == CallState::Ringing {
+        if *state == CallState::Ringing && CALL_SEQ.load(Ordering::SeqCst) == seq {
             *state = CallState::Idle;
             drop(state);
             remove_call_toast("incoming-call");
@@ -1091,7 +1265,7 @@ fn show_native_message_notification(
         let targ_s = target_title.to_string();
         let body_s = body.to_string();
         let tag_s = tag.to_string();
-        let allow_qr = QUICK_REPLY_ENABLED.load(Ordering::SeqCst);
+        let allow_qr = QUICK_REPLY_ENABLED.load(Ordering::SeqCst) && tag != "missed-call";
 
         std::thread::spawn(move || {
             use std::hash::{Hash, Hasher};
@@ -1206,7 +1380,7 @@ fn show_native_message_notification(
         let targ_s = target_title.to_string();
         let body_s = body.to_string();
         let tag_s = tag.to_string();
-        let allow_qr = QUICK_REPLY_ENABLED.load(Ordering::SeqCst);
+        let allow_qr = QUICK_REPLY_ENABLED.load(Ordering::SeqCst) && tag != "missed-call";
 
         std::thread::spawn(move || {
             let mut actions = vec!["default", "Buka Chat"];
@@ -1837,6 +2011,14 @@ fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
                         }
                     }
 
+                    if has_update && !dl_url.is_empty() && is_trusted_release_url(&dl_url) {
+                        *CACHED_RELEASE_INFO.lock().unwrap() = Some((
+                            dl_url.clone(),
+                            asset_name.clone(),
+                            html_url.to_string(),
+                        ));
+                    }
+
                     serde_json::json!({
                         "ok": true,
                         "manual": manual,
@@ -1877,10 +2059,15 @@ fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
     });
 }
 
-fn download_and_install_update(app: &tauri::AppHandle, dl_url: &str, asset_name: &str, html_url: &str) {
-    if dl_url.is_empty() || !is_trusted_release_url(dl_url) {
-        let fallback = if is_trusted_release_url(html_url) {
-            html_url
+fn download_and_install_update(app: &tauri::AppHandle) {
+    let cached = CACHED_RELEASE_INFO.lock().unwrap().clone();
+    let Some((dl_url, asset_name, html_url)) = cached else {
+        open_in_default_browser("https://github.com/ridho-novianto/walite/releases/latest");
+        return;
+    };
+    if dl_url.is_empty() || !is_trusted_release_url(&dl_url) {
+        let fallback = if is_trusted_release_url(&html_url) {
+            html_url.as_str()
         } else {
             "https://github.com/ridho-novianto/walite/releases/latest"
         };
@@ -1889,8 +2076,8 @@ fn download_and_install_update(app: &tauri::AppHandle, dl_url: &str, asset_name:
     }
 
     let app_c = app.clone();
-    let url_s = dl_url.to_string();
-    let html_s = html_url.to_string();
+    let url_s = dl_url;
+    let html_s = html_url;
     let clean_name: String = asset_name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -1969,13 +2156,17 @@ fn download_and_install_update(app: &tauri::AppHandle, dl_url: &str, asset_name:
                 file_name.to_lowercase().ends_with(".appimage"),
             ) {
                 let target = std::path::PathBuf::from(&appimage_path);
-                if std::fs::copy(&temp_path, &target).is_ok() {
-                    let _ = std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755));
-                    let _ = std::fs::remove_file(&temp_path);
-                    let _ = std::process::Command::new(&target).spawn();
-                    std::thread::sleep(std::time::Duration::from_millis(250));
-                    graceful_force_quit(&app_c);
-                    return;
+                let staging = target.with_file_name(format!(".{}.update.tmp", target.file_name().and_then(|n| n.to_str()).unwrap_or("walite")));
+                if std::fs::copy(&temp_path, &staging).is_ok() {
+                    let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755));
+                    if std::fs::rename(&staging, &target).is_ok() {
+                        let _ = std::fs::remove_file(&temp_path);
+                        let _ = std::process::Command::new(&target).spawn();
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                        graceful_force_quit(&app_c);
+                        return;
+                    }
+                    let _ = std::fs::remove_file(&staging);
                 }
             }
             open_folder_and_select(&temp_path.to_string_lossy());
@@ -1990,16 +2181,23 @@ fn download_and_install_update(app: &tauri::AppHandle, dl_url: &str, asset_name:
             let exe_esc = std::env::current_exe()
                 .map(|p| p.to_string_lossy().replace('\'', "''"))
                 .unwrap_or_default();
+            let nsis_exe_esc = std::env::var("LOCALAPPDATA")
+                .map(|d| PathBuf::from(d).join("Programs").join("WaLite").join("walite.exe").to_string_lossy().replace('\'', "''"))
+                .unwrap_or_default();
             let is_msi = file_name.to_lowercase().ends_with(".msi");
+            let relaunch_ps = format!(
+                "if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }} elseif('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}; Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
+                nsis_exe_esc, nsis_exe_esc, nsis_exe_esc, exe_esc, exe_esc, exe_esc, inst_esc
+            );
             let ps_script = if is_msi {
                 format!(
-                    "Start-Sleep -Milliseconds 700; Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait; if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}",
-                    inst_esc, exe_esc, exe_esc, exe_esc
+                    "Start-Sleep -Milliseconds 800; Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait; {}",
+                    inst_esc, relaunch_ps
                 )
             } else {
                 format!(
-                    "Start-Sleep -Milliseconds 700; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}",
-                    inst_esc, exe_esc, exe_esc, exe_esc
+                    "Start-Sleep -Milliseconds 800; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; {}",
+                    inst_esc, relaunch_ps
                 )
             };
             if std::process::Command::new("powershell")
@@ -2067,6 +2265,31 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             let raw_title = params.get("rawTitle").cloned().unwrap_or_else(|| title.clone());
             let body = params.get("body").cloned().unwrap_or_default();
             let tag = params.get("tag").cloned().unwrap_or_default();
+            let source = params.get("source").map(|s| s.as_str()).unwrap_or("");
+            if source != "wa_msg" {
+                if let Some(call_label) = detect_incoming_call_label(&raw_title, &body, &tag) {
+                    let caller = if raw_title.trim().is_empty() {
+                        "Kontak WhatsApp"
+                    } else {
+                        raw_title.trim()
+                    };
+                    show_incoming_call_toast(app, caller, call_label);
+                    return true;
+                }
+                // While an incoming call is actively ringing, suppress echo notifications for the same caller/group
+                let is_ringing_same = {
+                    let st = CURRENT_CALL_STATE.lock().unwrap();
+                    let last = LAST_CALLER_NAME.lock().unwrap();
+                    *st == CallState::Ringing
+                        && !last.is_empty()
+                        && !raw_title.trim().is_empty()
+                        && last.eq_ignore_ascii_case(raw_title.trim())
+                        && tag != "missed-call"
+                };
+                if is_ringing_same {
+                    return true;
+                }
+            }
             show_native_message_notification(app, &notif_id, &title, &raw_title, &body, &tag);
         }
         "open-chat" => {
@@ -2118,9 +2341,24 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
         }
         "incoming-call" => {
             let caller = params.get("caller").cloned().unwrap_or_else(|| "Kontak WhatsApp".to_string());
-            show_incoming_call_toast(app, &caller);
+            let call_label = params
+                .get("callLabel")
+                .map(|s| s.as_str())
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| {
+                    let is_video = params.get("isVideo").map(|v| v == "true").unwrap_or(false);
+                    let is_group = params.get("isGroup").map(|v| v == "true").unwrap_or(false);
+                    match (is_video, is_group) {
+                        (true, true) => "Panggilan Video Grup Masuk",
+                        (false, true) => "Panggilan Suara Grup Masuk",
+                        (true, false) => "Panggilan Video Masuk",
+                        (false, false) => "Panggilan WhatsApp Masuk",
+                    }
+                });
+            show_incoming_call_toast(app, &caller, call_label);
         }
         "close-call-toast" | "close-call-popup" => {
+            CALL_SEQ.fetch_add(1, Ordering::SeqCst);
             {
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
                 *state = CallState::Idle;
@@ -2129,6 +2367,7 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             remove_call_toast("incoming-call");
         }
         "call-status" => {
+            CALL_SEQ.fetch_add(1, Ordering::SeqCst);
             let active = params.get("active").map(|s| s == "true").unwrap_or(false);
             IS_CALL_ACTIVE.store(active, Ordering::SeqCst);
             if active {
@@ -2140,6 +2379,7 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             remove_call_toast("incoming-call");
         }
         "accept-call" => {
+            CALL_SEQ.fetch_add(1, Ordering::SeqCst);
             {
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
                 *state = CallState::Answered;
@@ -2153,6 +2393,7 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             }
         }
         "decline-call" => {
+            CALL_SEQ.fetch_add(1, Ordering::SeqCst);
             {
                 let mut state = CURRENT_CALL_STATE.lock().unwrap();
                 *state = CallState::Idle;
@@ -2313,10 +2554,7 @@ fn handle_action_map(app: &tauri::AppHandle, action: &str, params: &std::collect
             }
         }
         "install-update" => {
-            let url = params.get("url").map(|s| s.as_str()).unwrap_or("");
-            let filename = params.get("filename").map(|s| s.as_str()).unwrap_or("");
-            let html_url = params.get("htmlUrl").map(|s| s.as_str()).unwrap_or("");
-            download_and_install_update(app, url, filename, html_url);
+            download_and_install_update(app);
         }
         "set-zoom" => {
             if let Some(level_str) = params.get("level") {
@@ -2475,6 +2713,87 @@ fn test_semver_comparison() {
     assert!(is_newer_version("1.0.0", "0.9.9"));
     assert!(!is_newer_version("v0.2.0", "0.2.0"));
     assert!(!is_newer_version("0.1.9", "0.2.0"));
+}
+
+#[test]
+fn test_detect_incoming_call_label() {
+    // 1-on-1 voice & video calls (ID & EN)
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Panggilan suara masuk", ""),
+        Some("Panggilan Suara Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Panggilan video masuk", ""),
+        Some("Panggilan Video Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "🎥 Panggilan video", ""),
+        Some("Panggilan Video Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Incoming video call", ""),
+        Some("Panggilan Video Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Video call", ""),
+        Some("Panggilan Video Masuk")
+    );
+
+    // Group voice & video calls (ID & EN)
+    assert_eq!(
+        detect_incoming_call_label("Grup Keluarga", "Panggilan grup masuk", ""),
+        Some("Panggilan Suara Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Grup Keluarga", "Panggilan suara grup masuk", ""),
+        Some("Panggilan Suara Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Grup Keluarga", "Panggilan video grup masuk", ""),
+        Some("Panggilan Video Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Grup Proyek", "Budi mengundang Anda ke panggilan video grup", ""),
+        Some("Panggilan Video Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Grup Proyek", "Budi mengundang Anda ke panggilan grup", ""),
+        Some("Panggilan Suara Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Team Dev", "Incoming group video call", ""),
+        Some("Panggilan Video Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Team Dev", "Incoming group voice call", ""),
+        Some("Panggilan Suara Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Team Dev", "Group video call", ""),
+        Some("Panggilan Video Grup Masuk")
+    );
+    assert_eq!(
+        detect_incoming_call_label("Team Dev", "Alice invited you to a group call", ""),
+        Some("Panggilan Suara Grup Masuk")
+    );
+
+    // Must NOT match missed/ended calls or normal chat text
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Panggilan tak terjawab", "missed-call"),
+        None
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "Missed video call", "call_log_123"),
+        None
+    );
+    assert_eq!(
+        detect_incoming_call_label("Budi", "nanti kita video call jam 9 ya", ""),
+        None
+    );
+    assert_eq!(
+        detect_incoming_call_label("Grup Keluarga", "besok panggilan grup ya", ""),
+        None
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -2636,6 +2955,11 @@ fn main() {
 
     #[cfg(target_os = "linux")]
     {
+        // Avoid WebKitGTK's DMA-BUF renderer: on some Linux GPU/Wayland stacks it
+        // produces a black/blank webview before the page can be painted.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
         // Expose SharedArrayBuffer in the webview. WhatsApp Web's Chrome codepath
         // runs its wasm media/crypto workers on SharedArrayBuffer. Distro WebKitGTK ships it
         // OFF by default, causing media/crypto processing to hang or fail.
@@ -2837,6 +3161,11 @@ fn main() {
             let init_w = saved_state.as_ref().map(|s| s.width).unwrap_or(1024.0);
             let init_h = saved_state.as_ref().map(|s| s.height).unwrap_or(768.0);
 
+            let meta_init_script = format!(
+                "window.__WALITE_VERSION__='{}';window.__WALITE_PLATFORM__='{}';",
+                CURRENT_APP_VERSION,
+                if cfg!(target_os = "linux") { "linux" } else { "windows" }
+            );
             let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::External(main_url))
                 .title("WaLite")
                 .inner_size(init_w, init_h)
@@ -2844,6 +3173,7 @@ fn main() {
                 .data_directory(data_dir)
                 .additional_browser_args(BROWSER_ARGS)
                 .disable_drag_drop_handler()
+                .initialization_script(&meta_init_script)
                 .initialization_script(include_str!("../wa-download-manager.js"))
                 .initialization_script(include_str!("../wa-privacy-settings.js"));
 
@@ -3206,21 +3536,13 @@ fn main() {
 
                                         let clean_title = title.trim();
                                         let clean_body = body.trim();
-                                        let tag_lower = tag.to_lowercase();
-                                        let body_lower = clean_body.to_lowercase();
-                                        let is_call = tag_lower.contains("call")
-                                            || tag_lower.contains("voip")
-                                            || body_lower.contains("panggilan suara masuk")
-                                            || body_lower.contains("panggilan video masuk")
-                                            || body_lower.contains("incoming voice call")
-                                            || body_lower.contains("incoming video call");
-                                        if is_call {
+                                        if let Some(call_label) = detect_incoming_call_label(clean_title, clean_body, &tag) {
                                             let caller = if clean_title.is_empty() {
                                                 "Kontak WhatsApp"
                                             } else {
                                                 clean_title
                                             };
-                                            show_incoming_call_toast(&app_notif, caller);
+                                            show_incoming_call_toast(&app_notif, caller, call_label);
                                         } else if !clean_body.is_empty() {
                                             let disp = if clean_title.is_empty() {
                                                 "WhatsApp"

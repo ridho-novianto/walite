@@ -5,6 +5,27 @@ All notable changes to WaLite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1] - 2026-12-16
+
+> **Release Channel:** Stable (Windows Tauri v2 + Universal Linux Chromium AppImage)  
+> **Target Platform:** Windows 10/11 (`.exe` NSIS & `.msi`) & Linux x86_64 Universal `.AppImage` (Arch, Fedora, Ubuntu, Debian, Mint, openSUSE)
+
+### Fixed
+* **Notifikasi Panggilan Video & Panggilan Grup (Windows & Linux):**
+  * Memperbaiki deteksi panggilan video 1-on-1 dan panggilan suara/video grup (Bahasa Indonesia & Inggris, termasuk undangan panggilan grup) agar selalu memunculkan kartu notifikasi panggilan **Jawab / Tolak** (bukan kartu **Balas / Quick Reply**).
+  * Menampilkan label panggilan spesifik (`Panggilan Video Masuk`, `Panggilan Video Grup Masuk`, `Panggilan Suara Grup Masuk`, `Panggilan Suara Masuk`) serta menambahkan hook pasif `WAWebCallCollection` untuk deteksi instan 0ms.
+  * Memperluas deteksi tombol panggilan DOM untuk tombol video (`videocam` / `wds-ic-videocam-filled`) dan grup (`Gabung` / `Join`) serta memperbaiki bug tombol Tolak (`call-end`) yang sempat menutup toast panggilan terlalu cepat.
+  * Memperbaiki race condition watchdog panggilan 35 detik dengan `CALL_SEQ` dan menonaktifkan input Quick Reply untuk notifikasi panggilan tak terjawab (`missed-call`).
+* **Auto-Update Windows & Linux Lebih Andal (Sesi Login 100% Aman):**
+  * Windows: Menyuntikkan `window.__WALITE_VERSION__` secara dinamis dari biner Rust, meng-cache URL rilis terverifikasi di backend Rust, meluncurkan ulang executable NSIS terpasang secara akurat, dan membersihkan pemasang sementara setelah selesai.
+  * Linux: Auto-update AppImage kini menggunakan penggantian file atomik (`os.replace()`) untuk menghindari error `ETXTBSY`.
+
+### Changed
+* **Universal Linux Chromium AppImage (`PyQt6 + QtWebEngine`):**
+  * Merombak client Linux (`src-linux/walite.py`) menjadi **Universal Chromium AppImage** yang siap jalan di seluruh distro Linux (X11 & Wayland, Intel/AMD/NVIDIA) dengan auto-deteksi sandbox AppArmor (Ubuntu 24.04+/Mint 22+) dan pembatasan memori Chromium (`--renderer-process-limit=2`, heap V8 512 MB, cache 120 MB).
+  * Berbagi Single Source of Truth JS yang sama dengan Windows (`wa-download-manager.js` & `wa-privacy-settings.js`), dilengkapi D-Bus Quick Reply + Call Jawab/Tolak, User-Agent Chromium dinamis, serta integrasi menu aplikasi 1-klik (`--install` / menu System Tray *"Pasang ke Menu Aplikasi"*).
+  * Memperbaiki alur kerja CI `.github/workflows/release.yml` agar `workflow_dispatch` dan tag `v*` membangun Windows Tauri v2 dan Linux Universal Chromium AppImage secara konsisten.
+
 ## [0.2.0] - 2026-11-29
 
 > **Release Channel:** Stable (Windows & Linux Rust + Tauri v2 Edition)  

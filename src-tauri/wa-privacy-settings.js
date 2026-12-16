@@ -64,6 +64,26 @@
     }
   }
 
+  window.__walite_sync_host_settings = function (hostCfg) {
+    try {
+      if (!hostCfg || typeof hostCfg !== 'object') return;
+      if (typeof hostCfg.autoStart === 'boolean') {
+        state.autoStart = hostCfg.autoStart;
+        saveState();
+        const inp = document.getElementById('sw-autoStart');
+        if (inp) {
+          inp.checked = hostCfg.autoStart;
+          const span = inp.nextElementSibling;
+          if (span) {
+            span.style.background = hostCfg.autoStart ? '#00a884' : '#374248';
+            const dot = span.firstElementChild;
+            if (dot) dot.style.transform = hostCfg.autoStart ? 'translateX(18px)' : 'none';
+          }
+        }
+      }
+    } catch (_) {}
+  };
+
   /* =========================================================================
      1. Crypto Helpers (PBKDF2 SHA-256 Lock Screen)
      ========================================================================= */
@@ -896,21 +916,28 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
         bodyArea.querySelector('#wl-zoom-slider').oninput = (e) => applyZoom(parseInt(e.target.value, 10) / 100);
 
       } else if (tabId === 'notifications') {
+        const isLinuxEnv = window.__WALITE_PLATFORM__ === 'linux' || /Linux|X11/i.test((navigator && navigator.userAgent) || '');
+        const notifHdr = isLinuxEnv ? 'Notifikasi Desktop Linux (D-Bus)' : 'Notifikasi Windows Action Center';
+        const notifQrDesc = isLinuxEnv
+          ? 'Ketik dan kirim balasan langsung dari notifikasi desktop Linux'
+          : 'Ketik dan kirim balasan langsung dari kartu notifikasi Windows';
+        const sysHdr = isLinuxEnv ? 'Dokumen PDF & Sistem Linux' : 'Dokumen PDF & Sistem Windows';
+        const autoStartTitle = isLinuxEnv ? 'Jalankan Saat Linux Menyala' : 'Jalankan Saat Windows Menyala';
         bodyArea.innerHTML = `
           <div style="background:#202c33; border:1px solid #2a3942; border-radius:10px; padding:14px 18px;">
-            <div style="font-size:12px; font-weight:700; color:#00a884; text-transform:uppercase; margin-bottom:6px;">Notifikasi Windows Action Center</div>
-            ${createSettingRow('Balas Cepat Notifikasi (Quick Reply)', 'Ketik dan kirim balasan langsung dari kartu notifikasi Windows', createSwitchHtml('sw-quickReply', state.quickReply !== false))}
+            <div style="font-size:12px; font-weight:700; color:#00a884; text-transform:uppercase; margin-bottom:6px;">${notifHdr}</div>
+            ${createSettingRow('Balas Cepat Notifikasi (Quick Reply)', notifQrDesc, createSwitchHtml('sw-quickReply', state.quickReply !== false))}
             ${createSettingRow('Nama Kontak', 'Tampilkan nama pengirim di kartu notifikasi', createSwitchHtml('sw-notifName', state.notifShowName !== false))}
             ${createSettingRow('Pratinjau Pesan', 'Tampilkan isi pesan teks di kartu notifikasi', createSwitchHtml('sw-notifMsg', state.notifShowPreview !== false))}
           </div>
 
           <div style="background:#202c33; border:1px solid #2a3942; border-radius:10px; padding:14px 18px;">
-            <div style="font-size:12px; font-weight:700; color:#00a884; text-transform:uppercase; margin-bottom:6px;">Dokumen PDF & Sistem Windows</div>
+            <div style="font-size:12px; font-weight:700; color:#00a884; text-transform:uppercase; margin-bottom:6px;">${sysHdr}</div>
             ${createSettingRow('Penampil PDF In-App WaLite', 'Buka PDF langsung di dalam jendela WaLite (tanpa membuka aplikasi luar)', createSwitchHtml('sw-openInAppPdf', state.openInAppPdf === true))}
             ${createSettingRow('Tanya Lokasi Simpan (Save As)', 'Pilih folder penyimpanan setiap kali mengunduh berkas biasa (non-PDF)', createSwitchHtml('sw-saveAs', state.saveAs === true))}
             ${createSettingRow('Notifikasi Unduhan Selesai', 'Tampilkan notifikasi dengan opsi buka berkas & folder', createSwitchHtml('sw-dlNotif', state.downloadNotif !== false))}
             ${createSettingRow('Pembaruan Otomatis (Auto-Update)', 'Periksa & pasang pembaruan WaLite otomatis saat rilis baru tersedia', createSwitchHtml('sw-autoUpdate', state.autoUpdate !== false))}
-            ${createSettingRow('Jalankan Saat Windows Menyala', 'Buka WaLite otomatis saat komputer dinyalakan', createSwitchHtml('sw-autoStart', state.autoStart === true))}
+            ${createSettingRow(autoStartTitle, 'Buka WaLite otomatis saat komputer dinyalakan', createSwitchHtml('sw-autoStart', state.autoStart === true))}
           </div>
         `;
 
@@ -935,18 +962,24 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
         bindSwitch('#sw-autoStart', 'autoStart', 'autoStart');
 
       } else if (tabId === 'about') {
+        const isLinuxEnv = window.__WALITE_PLATFORM__ === 'linux' || /Linux|X11/i.test((navigator && navigator.userAgent) || '');
+        const appVer = window.__WALITE_VERSION__ || '0.2.0';
+        const subtitle = isLinuxEnv ? 'Lightweight Native Linux WhatsApp Wrapper' : 'Lightweight Native Windows WhatsApp Wrapper';
+        const engineDesc = window.__WALITE_ENGINE__ === 'qtwebengine'
+          ? 'Python + PyQt6 + Chromium (QtWebEngine) • Lisensi MIT'
+          : (isLinuxEnv ? 'Rust + Tauri v2 + WebKitGTK Engine • Lisensi MIT' : 'Rust + Tauri v2 + Edge WebView2 Engine • Lisensi MIT');
         bodyArea.innerHTML = `
           <div style="background:#202c33; border:1px solid #2a3942; border-radius:10px; padding:18px; text-align:center;">
-            <div style="font-size:17px; font-weight:700; color:#e9edef;">WaLite <span style="font-size:11px; color:#00a884; font-weight:600; vertical-align:middle;">v0.2.0</span></div>
-            <div style="font-size:12px; color:#00a884; font-weight:600; margin-top:2px;">Lightweight Native Windows WhatsApp Wrapper</div>
-            <div style="font-size:11px; color:#8696a0; margin-top:4px;">Rust + Tauri v2 + Edge WebView2 Engine • Lisensi MIT</div>
+            <div style="font-size:17px; font-weight:700; color:#e9edef;">WaLite <span style="font-size:11px; color:#00a884; font-weight:600; vertical-align:middle;">v${appVer}</span></div>
+            <div style="font-size:12px; color:#00a884; font-weight:600; margin-top:2px;">${subtitle}</div>
+            <div style="font-size:11px; color:#8696a0; margin-top:4px;">${engineDesc}</div>
           </div>
 
           <div style="background:#202c33; border:1px solid #2a3942; border-radius:10px; padding:14px 18px;">
             <div style="font-size:12px; font-weight:700; color:#00a884; text-transform:uppercase; margin-bottom:6px;">Pembaruan Aplikasi</div>
             ${createSettingRow('Pembaruan Otomatis (Auto-Update)', 'Unduh & pasang otomatis saat versi terbaru rilis', createSwitchHtml('sw-about-autoUpdate', state.autoUpdate !== false))}
             <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; margin-top:10px;">
-              <span id="wl-update-status" style="font-size:12px; color:#8696a0;">Versi terpasang: v0.2.0</span>
+              <span id="wl-update-status" style="font-size:12px; color:#8696a0;">Versi terpasang: v${appVer}</span>
               <button id="btn-check-update" style="background:#00a884; border:none; color:#111b21; padding:6px 12px; border-radius:6px; font-size:12px; font-weight:600; cursor:pointer; flex-shrink:0;">Periksa Pembaruan</button>
             </div>
           </div>

@@ -4,10 +4,13 @@
   if (window.__WALITE_DM_INITIALIZED__) return;
   window.__WALITE_DM_INITIALIZED__ = true;
 
-  // Linux WebKitGTK blob media buffer patch
+  // Linux WebKitGTK blob media buffer patch (skip on Chromium / QtWebEngine)
   (function initWebKitBlobMediaPatch() {
     try {
-      var isLinux = typeof navigator !== 'undefined' && (/Linux|X11/i.test(navigator.userAgent) || /Linux/i.test(navigator.platform || ''));
+      if (window.__WALITE_ENGINE__ === 'qtwebengine') return;
+      var ua = (typeof navigator !== 'undefined' && navigator.userAgent) || '';
+      if (/QtWebEngine/i.test(ua)) return;
+      var isLinux = typeof navigator !== 'undefined' && (/Linux|X11/i.test(ua) || /Linux/i.test(navigator.platform || ''));
       if (!isLinux) return;
       var MP = HTMLMediaElement.prototype;
       var src = Object.getOwnPropertyDescriptor(MP, "src");
@@ -196,6 +199,10 @@
       } catch (_) {}
     };
     try {
+      if (typeof window.__walite_native_dispatch === 'function') {
+        window.__walite_native_dispatch(String(action), strParams);
+        return;
+      }
       if (window.__TAURI_INTERNALS__ && typeof window.__TAURI_INTERNALS__.invoke === 'function') {
         window.__TAURI_INTERNALS__.invoke('walite_action', { action: String(action), params: strParams }).catch(fallbackNav);
         return;
@@ -580,24 +587,198 @@
   };
 
   // =========================================================================
-  // 3. Incoming Call Handler (Native Windows IncomingCall Toast + Accurate Buttons)
+  // 3. Incoming Call Handler (Voice, Video & Group Calls -> Jawab / Tolak)
   // =========================================================================
+  const activeIncomingCallState = { active: false, callerNorm: '', at: 0 };
+
+  function isCallEndOrMissedText(lowerBody, lowerTag) {
+    return (
+      lowerTag.includes('missed') ||
+      lowerTag.includes('call_log') ||
+      lowerTag.includes('call-end') ||
+      lowerBody.includes('tak terjawab') ||
+      lowerBody.includes('tidak terjawab') ||
+      lowerBody.startsWith('missed') ||
+      lowerBody.includes('missed ') ||
+      lowerBody.includes('panggilan berakhir') ||
+      lowerBody.includes('call ended') ||
+      lowerBody.includes('ditolak') ||
+      lowerBody.includes('declined')
+    );
+  }
+
+  function startsWithCallPhrase(trimmed, phrase) {
+    if (!trimmed.startsWith(phrase)) return false;
+    const rest = trimmed.slice(phrase.length).trimStart();
+    return (
+      !rest ||
+      rest.startsWith('...') ||
+      rest.startsWith('…') ||
+      rest.startsWith('masuk') ||
+      rest.startsWith('dari ') ||
+      rest.startsWith('from ') ||
+      rest.startsWith('berlangsung') ||
+      rest.startsWith('sedang') ||
+      rest.startsWith('started') ||
+      rest.startsWith('incoming') ||
+      rest.startsWith('(') ||
+      rest.startsWith('-') ||
+      rest.startsWith('·') ||
+      rest.startsWith('•')
+    );
+  }
+
+  function detectIncomingCallLabel(title, body, tag, options) {
+    const titleLower = (title || '').trim().toLowerCase();
+    const bodyLower = (body || '').trim().toLowerCase();
+    const tagLower = (tag || '').trim().toLowerCase();
+
+    if (isCallEndOrMissedText(bodyLower, tagLower)) return null;
+
+    const trimmedBody = bodyLower.replace(/^[^a-z0-9]+/i, '').trim();
+
+    const tagIsCall =
+      tagLower.includes('incoming-call') ||
+      tagLower.includes('incoming_call') ||
+      tagLower.includes('group-call') ||
+      tagLower.includes('group_call') ||
+      tagLower.includes('video-call') ||
+      tagLower.includes('video_call') ||
+      tagLower.includes('voice-call') ||
+      tagLower.includes('voice_call') ||
+      tagLower.includes('voip') ||
+      tagLower.includes('ringing') ||
+      tagLower.includes('call');
+
+    let optionsIsCall = false;
+    try {
+      if (options && Array.isArray(options.actions) && options.actions.length > 0) {
+        const actStr = options.actions.map((a) => `${a.action || ''} ${a.title || ''}`.toLowerCase()).join(' ');
+        if (/(accept|answer|decline|reject|jawab|tolak|join|gabung)/i.test(actStr)) {
+          optionsIsCall = true;
+        }
+      }
+      if (!optionsIsCall && options && options.data && typeof options.data === 'object') {
+        const dStr = JSON.stringify(options.data).toLowerCase();
+        if (dStr.includes('call') || dStr.includes('voip')) optionsIsCall = true;
+      }
+    } catch (_) {}
+
+    const explicitPhrase =
+      bodyLower.includes('panggilan suara masuk') ||
+      bodyLower.includes('panggilan video masuk') ||
+      bodyLower.includes('panggilan grup masuk') ||
+      bodyLower.includes('panggilan suara grup masuk') ||
+      bodyLower.includes('panggilan video grup masuk') ||
+      bodyLower.includes('panggilan grup suara masuk') ||
+      bodyLower.includes('panggilan grup video masuk') ||
+      bodyLower.includes('panggilan whatsapp masuk') ||
+      bodyLower.includes('panggilan masuk') ||
+      bodyLower.includes('mengundang anda ke panggilan') ||
+      bodyLower.includes('mengundang anda untuk bergabung ke panggilan') ||
+      bodyLower.includes('mengundang ke panggilan') ||
+      bodyLower.includes('sedang menelepon') ||
+      bodyLower.includes('menelepon anda') ||
+      bodyLower.includes('incoming voice call') ||
+      bodyLower.includes('incoming video call') ||
+      bodyLower.includes('incoming group call') ||
+      bodyLower.includes('incoming group voice call') ||
+      bodyLower.includes('incoming group video call') ||
+      bodyLower.includes('incoming whatsapp call') ||
+      bodyLower.includes('incoming call') ||
+      bodyLower.includes('invited you to a call') ||
+      bodyLower.includes('invited you to a group call') ||
+      bodyLower.includes('invited you to a video call') ||
+      bodyLower.includes('invited you to a voice call') ||
+      bodyLower.includes('invited you to a group video call') ||
+      bodyLower.includes('invited you to a group voice call') ||
+      bodyLower.includes('invited you to join a call') ||
+      bodyLower.includes('invited you to join a group call') ||
+      bodyLower.includes('is calling you') ||
+      bodyLower.includes('is video calling');
+
+    const shortPhrases = [
+      'panggilan video grup',
+      'panggilan suara grup',
+      'panggilan grup video',
+      'panggilan grup suara',
+      'panggilan video',
+      'panggilan suara',
+      'panggilan grup',
+      'panggilan whatsapp',
+      'panggilan berlangsung',
+      'panggilan grup berlangsung',
+      'group video call',
+      'group voice call',
+      'group call',
+      'video call',
+      'voice call',
+      'whatsapp video call',
+      'whatsapp voice call',
+      'whatsapp call',
+      'ongoing group call'
+    ];
+    const shortLabelMatch =
+      bodyLower.length <= 90 && shortPhrases.some((p) => startsWithCallPhrase(trimmedBody, p));
+
+    if (!tagIsCall && !optionsIsCall && !explicitPhrase && !shortLabelMatch) {
+      return null;
+    }
+
+    const isVideo =
+      bodyLower.includes('video') ||
+      tagLower.includes('video') ||
+      titleLower.includes('panggilan video') ||
+      titleLower.includes('video call');
+    const isGroup =
+      bodyLower.includes('grup') ||
+      bodyLower.includes('group') ||
+      tagLower.includes('group') ||
+      tagLower.includes('grup') ||
+      tagLower.includes('@g.us');
+
+    if (isVideo && isGroup) return 'Panggilan Video Grup Masuk';
+    if (!isVideo && isGroup) return 'Panggilan Suara Grup Masuk';
+    if (isVideo && !isGroup) return 'Panggilan Video Masuk';
+    if (bodyLower.includes('suara') || bodyLower.includes('voice')) return 'Panggilan Suara Masuk';
+    return 'Panggilan WhatsApp Masuk';
+  }
+
+  function containerLooksLikeCallOverlay(ov) {
+    if (!ov) return false;
+    const txt = (ov.textContent || '').toLowerCase();
+    const hasDecline = !!ov.querySelector(
+      '[data-testid*="decline" i], [data-testid*="reject" i], [data-testid*="ignore" i], [data-testid*="call-end" i], ' +
+      'span[data-icon*="decline" i], span[data-icon*="reject" i], span[data-icon*="call-end" i], span[data-icon="end-call"], ' +
+      'button[aria-label*="tolak" i], button[aria-label*="decline" i], button[aria-label*="reject" i], button[aria-label*="abaikan" i], button[aria-label*="ignore" i]'
+    );
+    if (hasDecline) return true;
+    return /panggilan|incoming.*call|video call|voice call|group call|berdering|ringing|mengundang/i.test(txt);
+  }
+
   function findCallButton(type) {
     const isAccept = type === 'accept';
     const testIds = isAccept
-      ? ['call-accept', 'call-answer', 'accept-call', 'answer-call']
-      : ['call-decline', 'call-reject', 'decline-call', 'reject-call'];
+      ? [
+          'call-accept', 'call-answer', 'accept-call', 'answer-call',
+          'incoming-call-accept', 'video-call-accept', 'call-accept-video',
+          'call-accept-voice', 'group-call-accept', 'join-call', 'call-join'
+        ]
+      : [
+          'call-decline', 'call-reject', 'decline-call', 'reject-call',
+          'incoming-call-decline', 'call-ignore', 'ignore-call', 'call-dismiss'
+        ];
     const icons = isAccept
-      ? ['call-accept', 'call-answer']
-      : ['call-decline', 'call-reject', 'call-end', 'end-call'];
+      ? ['call-accept', 'call-answer', 'call-accept-video', 'call-accept-voice', 'wds-ic-call-filled', 'wds-ic-videocam-filled']
+      : ['call-decline', 'call-reject', 'call-end', 'end-call', 'wds-ic-call-end', 'wds-ic-call-end-filled'];
     const labels = isAccept
-      ? ['jawab', 'terima', 'accept', 'answer']
-      : ['tolak', 'decline', 'reject', 'abaikan', 'dismiss', 'akhiri', 'end call'];
+      ? ['jawab', 'terima', 'accept', 'answer', 'gabung panggilan', 'join call', 'gabung', 'join']
+      : ['tolak', 'decline', 'reject', 'abaikan', 'ignore', 'dismiss', 'akhiri', 'end call'];
 
     // 1. Explicit data-testid match
     for (const id of testIds) {
       const el = document.querySelector(`[data-testid*="${id}" i]`);
-      if (el && !el.closest('#pane-side')) {
+      if (el && !el.closest('#pane-side') && !el.closest('#main header') && !el.closest('#main footer')) {
         return el.closest('button, div[role="button"]') || el;
       }
     }
@@ -606,16 +787,24 @@
     for (const iconName of icons) {
       const spans = document.querySelectorAll(`span[data-icon="${iconName}"]`);
       for (const span of spans) {
-        if (span.closest('#pane-side') || span.closest('#main header')) continue;
+        if (span.closest('#pane-side') || span.closest('#main header') || span.closest('#main footer') || span.closest('#main')) continue;
         const btn = span.closest('button, div[role="button"]');
         if (btn) return btn;
       }
     }
 
-    // 3. Dialog / floating call overlay button aria-label search (never inside #pane-side or #main chat)
+    // 3. Dialog / floating call overlay button search (covers video calls & group call "Gabung"/"Join" banners)
     const overlays = document.querySelectorAll('div[role="dialog"], div[data-animate-modal-popup="true"], #app > div > div');
     for (const ov of overlays) {
       if (ov.closest('#pane-side') || ov.id === 'main' || ov.id === 'side') continue;
+      if (!containerLooksLikeCallOverlay(ov)) continue;
+      if (isAccept) {
+        const vidIcon = ov.querySelector('span[data-icon*="video" i], span[data-icon*="cam" i], span[data-icon*="call" i]:not([data-icon*="end" i]):not([data-icon*="decline" i])');
+        if (vidIcon && !vidIcon.closest('#main') && !vidIcon.closest('#pane-side')) {
+          const vBtn = vidIcon.closest('button, div[role="button"]');
+          if (vBtn) return vBtn;
+        }
+      }
       const btns = ov.querySelectorAll('button, div[role="button"]');
       for (const btn of btns) {
         if (btn.closest('#main') || btn.closest('#pane-side')) continue;
@@ -633,6 +822,7 @@
   }
 
   window.__walite_accept_call = function () {
+    activeIncomingCallState.active = false;
     if (window.__walite_last_call_notif && typeof window.__walite_last_call_notif.onclick === 'function') {
       try {
         window.__walite_last_call_notif.onclick({
@@ -660,6 +850,7 @@
   };
 
   window.__walite_decline_call = function () {
+    activeIncomingCallState.active = false;
     let attempts = 0;
     function tryDecline() {
       attempts++;
@@ -728,26 +919,34 @@
     );
   }
 
-  function dispatchNotification(notifId, title, body, tag, instance, source) {
+  function dispatchNotification(notifId, title, body, tag, instance, source, options) {
     let cleanTitle = getCleanSenderTitleText(title);
     let cleanBody = (body || '').trim();
     const cleanTag = (tag || cleanTitle).trim();
 
-    const tagLower = cleanTag.toLowerCase();
-    const bodyLower = cleanBody.toLowerCase();
-    const isIncomingCall =
-      tagLower.includes('incoming-call') ||
-      tagLower.includes('call') ||
-      tagLower.includes('voip') ||
-      bodyLower.includes('panggilan suara masuk') ||
-      bodyLower.includes('panggilan video masuk') ||
-      bodyLower.includes('incoming voice call') ||
-      bodyLower.includes('incoming video call');
-
-    if (isIncomingCall) {
-      if (instance) window.__walite_last_call_notif = instance;
-      dispatchWaliteAction('incoming-call', { caller: cleanTitle || 'Kontak WhatsApp' });
-      return;
+    if (source !== 'wa_msg') {
+      const callLabel = detectIncomingCallLabel(cleanTitle, cleanBody, cleanTag, options);
+      if (callLabel) {
+        if (instance) window.__walite_last_call_notif = instance;
+        activeIncomingCallState.active = true;
+        activeIncomingCallState.callerNorm = normalizeTitle(cleanTitle);
+        activeIncomingCallState.at = Date.now();
+        dispatchWaliteAction('incoming-call', {
+          caller: cleanTitle || 'Kontak WhatsApp',
+          callLabel: callLabel
+        });
+        return;
+      }
+      // Suppress secondary web/SW echo notifications for the exact caller while an incoming call is actively ringing
+      if (
+        activeIncomingCallState.active &&
+        (Date.now() - activeIncomingCallState.at) < 35000 &&
+        activeIncomingCallState.callerNorm &&
+        normalizeTitle(cleanTitle) === activeIncomingCallState.callerNorm &&
+        !isCallEndOrMissedText(cleanBody.toLowerCase(), cleanTag.toLowerCase())
+      ) {
+        return;
+      }
     }
 
     // Active Chat Suppression (Modeled on WhatsApp Desktop NotificationsManager)
@@ -805,7 +1004,8 @@
       title: cleanTitle,
       rawTitle: rawTitle,
       body: cleanBody,
-      tag: cleanTag
+      tag: cleanTag,
+      source: source || ''
     });
   }
 
@@ -868,7 +1068,7 @@
       // Dispatch on microtask so WhatsApp Web's synchronous `n.onclick = ...` assignment completes first!
       const self = this;
       queueMicrotask(() => {
-        dispatchNotification(notifId, title, options.body, cleanTag, self, 'web_notif');
+        dispatchNotification(notifId, title, options.body, cleanTag, self, 'web_notif', options);
       });
     }
 
@@ -897,7 +1097,7 @@
           const cleanTag = (options.tag || cleanTitle).trim();
           notifRegistry.set(notifId, { instance: null, cleanTitle, cleanTag });
           if (cleanTag) tagToNotifId.set(cleanTag, notifId);
-          dispatchNotification(notifId, title, options.body, cleanTag, null, 'sw');
+          dispatchNotification(notifId, title, options.body, cleanTag, null, 'sw', options);
         } catch (_) {}
         return Promise.resolve();
       };
@@ -1135,6 +1335,9 @@
         case 'protocol':
         case 'revoked':
         case 'call_log':
+        case 'call':
+        case 'group_call_invite':
+        case 'scheduled_call_creation':
         case 'ciphertext':
         case 'unknown':
           return '';
@@ -1223,6 +1426,91 @@
       } catch (_) {}
     }
 
+    let waCallHooksAttached = false;
+    function resolveCallCallerName(call, cc) {
+      try {
+        const jid = call.groupJid || call.peerJid || call.id;
+        if (jid && cc && typeof cc.get === 'function') {
+          const chat = cc.get(jid);
+          if (chat) {
+            const t = (chat.formattedTitle || chat.name || '').trim();
+            if (t) return t;
+          }
+        }
+        if (call.peerJid && typeof window.require === 'function') {
+          const ctMod = window.require('WAWebContactCollection');
+          const ctc = ctMod && ctMod.ContactCollection;
+          if (ctc && typeof ctc.get === 'function') {
+            const ct = ctc.get(call.peerJid);
+            if (ct) {
+              const t = (ct.formattedName || ct.name || ct.pushname || '').trim();
+              if (t) return t;
+            }
+          }
+        }
+      } catch (_) {}
+      return 'Kontak WhatsApp';
+    }
+
+    function handleWaCallEvent(call, cc, isRemoved) {
+      try {
+        if (!call) return;
+        const st = String(call.state || call.callState || '').toUpperCase();
+        if (isRemoved || /(END|REJECT|MISS|TIMEOUT|TERMINAT|REMOTE|CLOSE)/i.test(st)) {
+          if (activeIncomingCallState.active) {
+            activeIncomingCallState.active = false;
+            activeIncomingCallState.callerNorm = '';
+            dispatchWaliteAction('close-call-toast', {});
+          }
+          return;
+        }
+        if (/ACTIVE|CONNECTED|ACCEPT/i.test(st)) {
+          activeIncomingCallState.active = false;
+          dispatchWaliteAction('call-status', { active: 'true' });
+          return;
+        }
+        const isOutgoing = Boolean(call.outgoing || call.isOutgoing);
+        const isIncomingRing = !isOutgoing && (!st || /INCOMING|RING|OFFER/i.test(st));
+        if (isIncomingRing) {
+          const isVideo = Boolean(call.isVideo || call.video);
+          const groupJidStr = call.groupJid ? String(call.groupJid._serialized || call.groupJid) : '';
+          const peerJidStr = call.peerJid ? String(call.peerJid._serialized || call.peerJid) : '';
+          const isGroup = Boolean(call.isGroup || groupJidStr.includes('@g.us') || peerJidStr.includes('@g.us'));
+          const caller = resolveCallCallerName(call, cc);
+          const callLabel = isVideo && isGroup
+            ? 'Panggilan Video Grup Masuk'
+            : (!isVideo && isGroup)
+              ? 'Panggilan Suara Grup Masuk'
+              : isVideo
+                ? 'Panggilan Video Masuk'
+                : 'Panggilan Suara Masuk';
+          activeIncomingCallState.active = true;
+          activeIncomingCallState.callerNorm = normalizeTitle(caller);
+          activeIncomingCallState.at = Date.now();
+          dispatchWaliteAction('incoming-call', {
+            caller: caller,
+            callLabel: callLabel,
+            isVideo: String(isVideo),
+            isGroup: String(isGroup)
+          });
+        }
+      } catch (_) {}
+    }
+
+    function attachWaCallHooks(cc) {
+      if (waCallHooksAttached) return;
+      try {
+        if (typeof window.require !== 'function') return;
+        const callMod = window.require('WAWebCallCollection');
+        const callCol = callMod && (callMod.CallCollection || callMod.default);
+        if (!callCol || typeof callCol.on !== 'function') return;
+        waCallHooksAttached = true;
+        callCol.on('add', (call) => handleWaCallEvent(call, cc, false));
+        callCol.on('change:state', (call) => handleWaCallEvent(call, cc, false));
+        callCol.on('remove', (call) => handleWaCallEvent(call, cc, true));
+      } catch (_) {}
+    }
+
     function attachWaNativeHooks() {
       if (waHooksAttached) return true;
       try {
@@ -1240,6 +1528,7 @@
 
         mc.on('add', (msg) => handleWaIncomingMsg(msg, cc));
         cc.on('change:unreadCount add remove reset', scheduleSync);
+        attachWaCallHooks(cc);
         updateUnreadAndBadge();
         return true;
       } catch (_) {
@@ -1313,32 +1602,58 @@
       return 'Kontak WhatsApp';
     }
 
+    function detectDomCallLabel(acceptBtn) {
+      let cur = acceptBtn;
+      for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
+        const txt = (cur.textContent || '').toLowerCase();
+        const hasVideoIcon = !!cur.querySelector('span[data-icon*="video" i], span[data-icon*="cam" i]');
+        const isVideo = hasVideoIcon || /video|kamera/.test(txt);
+        const isGroup = /\b(grup|group|gabung|join|peserta|participants)\b/i.test(txt);
+        if (isVideo || isGroup || /panggilan|call/i.test(txt)) {
+          if (isVideo && isGroup) return 'Panggilan Video Grup Masuk';
+          if (!isVideo && isGroup) return 'Panggilan Suara Grup Masuk';
+          if (isVideo) return 'Panggilan Video Masuk';
+          return 'Panggilan Suara Masuk';
+        }
+        cur = cur.parentElement;
+      }
+      return 'Panggilan WhatsApp Masuk';
+    }
+
     let isCallActive = false;
     let isIncomingCall = false;
     let lastSentCaller = '';
     function checkCallStatus() {
       try {
+        const acceptBtn = findCallButton('accept');
+        const incoming = !!acceptBtn;
         const callEndBtn = document.querySelector(
           '[data-testid*="call-end"], span[data-icon="end-call"], span[data-icon="call-end"], button[aria-label*="Akhiri" i], button[aria-label*="End call" i]'
         );
-        const active = !!callEndBtn;
+        // Never treat a ringing incoming call's Decline button (call-end icon) as an already-answered active call!
+        const active = !incoming && !!callEndBtn;
         if (active !== isCallActive) {
           isCallActive = active;
+          if (active) activeIncomingCallState.active = false;
           dispatchWaliteAction('call-status', { active: String(active) });
         }
 
-        const acceptBtn = findCallButton('accept');
-        const incoming = !!acceptBtn;
         if (incoming) {
           const callerName = extractIncomingCallerName(acceptBtn);
+          const callLabel = detectDomCallLabel(acceptBtn);
           if (!isIncomingCall || (callerName !== 'Kontak WhatsApp' && callerName !== lastSentCaller)) {
             isIncomingCall = true;
             lastSentCaller = callerName;
-            dispatchWaliteAction('incoming-call', { caller: callerName });
+            activeIncomingCallState.active = true;
+            activeIncomingCallState.callerNorm = normalizeTitle(callerName);
+            activeIncomingCallState.at = Date.now();
+            dispatchWaliteAction('incoming-call', { caller: callerName, callLabel: callLabel });
           }
         } else if (isIncomingCall) {
           isIncomingCall = false;
           lastSentCaller = '';
+          activeIncomingCallState.active = false;
+          activeIncomingCallState.callerNorm = '';
           window.__walite_last_call_notif = null;
           dispatchWaliteAction('close-call-toast', {});
         }
