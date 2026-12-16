@@ -1942,19 +1942,27 @@ fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
         let output = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let curl_args = [
+                "-sSL",
+                "--ssl-no-revoke",
+                "--max-time",
+                "12",
+                "-H",
+                "Accept: application/vnd.github+json",
+                "-H",
+                &format!("User-Agent: {}", ua),
+                api_url,
+            ];
             std::process::Command::new("curl.exe")
-                .args([
-                    "-sSL",
-                    "--max-time",
-                    "12",
-                    "-H",
-                    "Accept: application/vnd.github+json",
-                    "-H",
-                    &format!("User-Agent: {}", ua),
-                    api_url,
-                ])
+                .args(curl_args)
                 .creation_flags(CREATE_NO_WINDOW)
                 .output()
+                .or_else(|_| {
+                    std::process::Command::new(r"C:\Windows\System32\curl.exe")
+                        .args(curl_args)
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .output()
+                })
         };
         #[cfg(not(target_os = "windows"))]
         let output = std::process::Command::new("curl")
@@ -2019,17 +2027,27 @@ fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
                         ));
                     }
 
-                    serde_json::json!({
-                        "ok": true,
-                        "manual": manual,
-                        "currentVersion": CURRENT_APP_VERSION,
-                        "latestVersion": tag,
-                        "hasUpdate": has_update,
-                        "notes": body.chars().take(600).collect::<String>(),
-                        "htmlUrl": html_url,
-                        "downloadUrl": dl_url,
-                        "assetName": asset_name
-                    })
+                    if tag.is_empty() {
+                        serde_json::json!({
+                            "ok": false,
+                            "manual": manual,
+                            "currentVersion": CURRENT_APP_VERSION,
+                            "hasUpdate": false,
+                            "error": "Respons GitHub tidak memiliki tag rilis (mungkin batas API)"
+                        })
+                    } else {
+                        serde_json::json!({
+                            "ok": true,
+                            "manual": manual,
+                            "currentVersion": CURRENT_APP_VERSION,
+                            "latestVersion": tag,
+                            "hasUpdate": has_update,
+                            "notes": body.chars().take(600).collect::<String>(),
+                            "htmlUrl": html_url,
+                            "downloadUrl": dl_url,
+                            "assetName": asset_name
+                        })
+                    }
                 } else {
                     serde_json::json!({
                         "ok": false,
@@ -2049,14 +2067,41 @@ fn check_github_latest_release(app: &tauri::AppHandle, manual: bool) {
             }),
         };
 
-        if let Some(mw) = app_c.get_webview_window("main") {
-            let js = format!(
-                "if(typeof window.__walite_on_update_result==='function') window.__walite_on_update_result({});",
-                payload
-            );
-            let _ = mw.eval(&js);
-        }
+        let payload_str = payload.to_string();
+        let app_eval = app_c.clone();
+        let _ = app_c.run_on_main_thread(move || {
+            if let Some(mw) = app_eval.get_webview_window("main") {
+                let js = format!(
+                    "if(typeof window.__walite_on_update_result==='function') window.__walite_on_update_result({});",
+                    payload_str
+                );
+                let _ = mw.eval(&js);
+            }
+        });
     });
+}
+
+#[cfg(target_os = "windows")]
+fn encode_ps_utf16_base64(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    let mut i = 0;
+    while i < bytes.len() {
+        let b0 = bytes[i];
+        let b1 = if i + 1 < bytes.len() { bytes[i + 1] } else { 0 };
+        let b2 = if i + 2 < bytes.len() { bytes[i + 2] } else { 0 };
+        let n = ((b0 as u32) << 16) | ((b1 as u32) << 8) | (b2 as u32);
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if i + 1 < bytes.len() { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if i + 2 < bytes.len() { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+        i += 3;
+    }
+    out
 }
 
 fn download_and_install_update(app: &tauri::AppHandle) {
@@ -2090,14 +2135,18 @@ fn download_and_install_update(app: &tauri::AppHandle) {
 
     std::thread::spawn(move || {
         let send_status = |status: &str, msg: &str| {
-            if let Some(mw) = app_c.get_webview_window("main") {
-                let js = format!(
-                    "if(typeof window.__walite_on_update_status==='function') window.__walite_on_update_status('{}','{}');",
-                    escape_js_str(status),
-                    escape_js_str(msg)
-                );
-                let _ = mw.eval(&js);
-            }
+            let app_eval = app_c.clone();
+            let st_s = escape_js_str(status);
+            let msg_s = escape_js_str(msg);
+            let _ = app_c.run_on_main_thread(move || {
+                if let Some(mw) = app_eval.get_webview_window("main") {
+                    let js = format!(
+                        "if(typeof window.__walite_on_update_status==='function') window.__walite_on_update_status('{}','{}');",
+                        st_s, msg_s
+                    );
+                    let _ = mw.eval(&js);
+                }
+            });
         };
 
         send_status("downloading", "Mengunduh pembaruan WaLite...");
@@ -2108,17 +2157,18 @@ fn download_and_install_update(app: &tauri::AppHandle) {
         let dl_ok = {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let tp = temp_path.to_string_lossy().to_string();
+            let dl_args = ["-fL", "--ssl-no-revoke", "--max-time", "180", "-o", &tp, &url_s];
             std::process::Command::new("curl.exe")
-                .args([
-                    "-fL",
-                    "--max-time",
-                    "180",
-                    "-o",
-                    &temp_path.to_string_lossy(),
-                    &url_s,
-                ])
+                .args(dl_args)
                 .creation_flags(CREATE_NO_WINDOW)
                 .status()
+                .or_else(|_| {
+                    std::process::Command::new(r"C:\Windows\System32\curl.exe")
+                        .args(dl_args)
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status()
+                })
                 .map(|s| s.success())
                 .unwrap_or(false)
         };
@@ -2176,36 +2226,62 @@ fn download_and_install_update(app: &tauri::AppHandle) {
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x08000000;
-            const DETACHED_PROCESS: u32 = 0x00000008;
+            const CREATE_NEW_PROCESS_GROUP: u32 = 0x00000200;
+            let pid = std::process::id();
             let inst_esc = temp_path.to_string_lossy().replace('\'', "''");
             let exe_esc = std::env::current_exe()
                 .map(|p| p.to_string_lossy().replace('\'', "''"))
                 .unwrap_or_default();
+            // Tauri v2 NSIS currentUser installs to %LOCALAPPDATA%\WaLite\walite.exe
             let nsis_exe_esc = std::env::var("LOCALAPPDATA")
-                .map(|d| PathBuf::from(d).join("Programs").join("WaLite").join("walite.exe").to_string_lossy().replace('\'', "''"))
+                .map(|d| PathBuf::from(d).join("WaLite").join("walite.exe").to_string_lossy().replace('\'', "''"))
                 .unwrap_or_default();
             let is_msi = file_name.to_lowercase().ends_with(".msi");
-            let relaunch_ps = format!(
-                "if('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }} elseif('{}' -ne '' -and (Test-Path '{}')){{ Start-Process -FilePath '{}' }}; Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
-                nsis_exe_esc, nsis_exe_esc, nsis_exe_esc, exe_esc, exe_esc, exe_esc, inst_esc
-            );
-            let ps_script = if is_msi {
+            let install_cmd = if is_msi {
                 format!(
-                    "Start-Sleep -Milliseconds 800; Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait; {}",
-                    inst_esc, relaunch_ps
+                    "Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','{}','/passive' -Wait",
+                    inst_esc
                 )
             } else {
+                // /S = silent install, /R = Tauri NSIS native relaunch after update
                 format!(
-                    "Start-Sleep -Milliseconds 800; Start-Process -FilePath '{}' -ArgumentList '/S' -Wait; {}",
-                    inst_esc, relaunch_ps
+                    "Start-Process -FilePath '{}' -ArgumentList '/S','/R' -Wait",
+                    inst_esc
                 )
             };
-            if std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", &ps_script])
-                .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            let ps_script = format!(
+                concat!(
+                    "try {{ Wait-Process -Id {pid} -Timeout 12 -ErrorAction SilentlyContinue }} catch {{}}; ",
+                    "Start-Sleep -Milliseconds 600; ",
+                    "{install_cmd}; ",
+                    "Start-Sleep -Milliseconds 1500; ",
+                    "if (-not (Get-Process -Name 'walite' -ErrorAction SilentlyContinue)) {{ ",
+                    "  $target = $null; ",
+                    "  if ('{nsis_exe}' -ne '' -and (Test-Path -LiteralPath '{nsis_exe}')) {{ $target = '{nsis_exe}' }} ",
+                    "  elseif ('{cur_exe}' -ne '' -and (Test-Path -LiteralPath '{cur_exe}')) {{ $target = '{cur_exe}' }}; ",
+                    "  if ($target) {{ Start-Process -FilePath $target }} ",
+                    "}}; ",
+                    "Remove-Item -LiteralPath '{inst}' -Force -ErrorAction SilentlyContinue"
+                ),
+                pid = pid,
+                install_cmd = install_cmd,
+                nsis_exe = nsis_exe_esc,
+                cur_exe = exe_esc,
+                inst = inst_esc
+            );
+            let encoded = encode_ps_utf16_base64(&ps_script);
+            let ps_args = ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", &encoded];
+            let spawned = std::process::Command::new("powershell.exe")
+                .args(ps_args)
+                .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
                 .spawn()
-                .is_ok()
-            {
+                .or_else(|_| {
+                    std::process::Command::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+                        .args(ps_args)
+                        .creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP)
+                        .spawn()
+                });
+            if spawned.is_ok() {
                 std::thread::sleep(std::time::Duration::from_millis(250));
                 graceful_force_quit(&app_c);
             } else {
@@ -2713,6 +2789,13 @@ fn test_semver_comparison() {
     assert!(is_newer_version("1.0.0", "0.9.9"));
     assert!(!is_newer_version("v0.2.0", "0.2.0"));
     assert!(!is_newer_version("0.1.9", "0.2.0"));
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn test_encode_ps_utf16_base64() {
+    // "OK" in UTF-16LE is [0x4F, 0x00, 0x4B, 0x00] -> Base64 "TwBLAA=="
+    assert_eq!(encode_ps_utf16_base64("OK"), "TwBLAA==");
 }
 
 #[test]

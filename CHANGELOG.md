@@ -5,6 +5,19 @@ All notable changes to WaLite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.2] - 2026-12-16
+
+> **Release Channel:** Stable (Windows Tauri v2 + Universal Linux Chromium AppImage)  
+> **Target Platform:** Windows 10/11 (`.exe` NSIS & `.msi`) & Linux x86_64 Universal `.AppImage`
+
+### Fixed
+* **Auto-Update Windows Otomatis Terbuka Kembali & Anti-Macet (Sesi 100% Aman):**
+  * Menambahkan flag relaunch native NSIS `/S /R`, menunggu proses `walite.exe` lama benar-benar keluar (`Wait-Process`), menjalankan skrip PowerShell terenkode Base64 (`-EncodedCommand`) dengan flag Win32 valid (`CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`), serta fallback peluncuran eksplisit ke `%LOCALAPPDATA%\WaLite\walite.exe` agar aplikasi selalu terbuka kembali otomatis setelah selesai update.
+  * Memindahkan `mw.eval()` status pembaruan ke `run_on_main_thread` (COM STA aman), menambahkan `--ssl-no-revoke` pada `curl.exe`, serta timeout UI 16 detik pada tombol *Periksa Pembaruan* agar tidak pernah macet di *"Memeriksa pembaruan..."*.
+* **Shortcut Aplikasi & Keyboard Linux 100% Sama dengan Windows:**
+  * WaLite Linux (`AppImage`) kini otomatis membuat dan menyegarkan shortcut `.desktop` + ikon di `~/.local/share/applications/` pada peluncuran pertama (sama seperti `WaLite.lnk` di Start Menu Windows).
+  * Pintasan keyboard Linux disamakan penuh dengan Windows: `Ctrl+H` (Pengaturan), `Alt+Z` (Privasi Master Switch), `Alt+X` (Kunci Layar Sandi), `Ctrl+Alt+C` (Compact Chat List), `Ctrl+Alt+L` (Kunci Resmi WhatsApp), dan `Ctrl + (+/- / 0)` (Zoom tersinkron dengan slider Pengaturan).
+
 ## [0.2.1] - 2026-12-16
 
 > **Release Channel:** Stable (Windows Tauri v2 + Universal Linux Chromium AppImage)  

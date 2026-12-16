@@ -37,7 +37,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 APP_ID = "id.my.vianto06.walite"
 APP_NAME = "WaLite"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.2"
 TARGET_URL = "https://web.whatsapp.com"
 GITHUB_RELEASES_API = "https://api.github.com/repos/ridho-novianto/walite/releases/latest"
 GITHUB_RELEASES_HTML = "https://github.com/ridho-novianto/walite/releases/latest"
@@ -1143,8 +1143,14 @@ class WaLiteMainWindow(QMainWindow):
         # System Tray
         self._setup_tray()
 
-        # Keyboard Shortcuts (1:1 with Windows + Linux desktop standards)
+        # Auto-create Linux Application Menu shortcut (.desktop) on first run (1:1 with Windows Start Menu shortcut)
+        self._ensure_desktop_shortcut()
+
+        # Keyboard Shortcuts (100% identical to Windows + Linux desktop standards)
         QShortcut(QKeySequence("Ctrl+H"), self, self._open_settings_modal)
+        QShortcut(QKeySequence("Alt+Z"), self, self._toggle_privacy_master)
+        QShortcut(QKeySequence("Alt+X"), self, self._trigger_lock_screen)
+        QShortcut(QKeySequence("Ctrl+Alt+C"), self, self._toggle_compact_chat)
         QShortcut(QKeySequence("F11"), self, self._toggle_fullscreen)
         QShortcut(QKeySequence("Ctrl+Q"), self, self._action_quit)
         QShortcut(QKeySequence("Ctrl+W"), self, self.hide)
@@ -1177,6 +1183,32 @@ class WaLiteMainWindow(QMainWindow):
     def _open_settings_modal(self):
         self.eval_js("if(typeof window.waliteOpenSettings==='function') window.waliteOpenSettings();")
 
+    def _toggle_privacy_master(self):
+        self.eval_js("if(typeof window.waliteTogglePrivacy==='function') window.waliteTogglePrivacy();")
+
+    def _trigger_lock_screen(self):
+        self.eval_js("if(typeof window.waliteTriggerLock==='function') window.waliteTriggerLock();")
+
+    def _toggle_compact_chat(self):
+        self.eval_js("if(typeof window.waliteToggleCompactChat==='function') window.waliteToggleCompactChat();")
+
+    def _ensure_desktop_shortcut(self):
+        """Automatically create/refresh Linux Application Menu shortcut unless user opted out."""
+        if self.settings.value("desktop_shortcut_optout", False, type=bool):
+            return
+        desktop_path = get_desktop_entry_path()
+        expected_exec = f"Exec={get_launch_command()} %U"
+        need_write = not desktop_path.exists()
+        if not need_write:
+            try:
+                need_write = expected_exec not in desktop_path.read_text(encoding="utf-8")
+            except OSError:
+                need_write = True
+        if need_write:
+            install_desktop_integration()
+            if hasattr(self, "desktop_install_action"):
+                self.desktop_install_action.setText(self._desktop_install_label())
+
     def _toggle_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
@@ -1187,6 +1219,9 @@ class WaLiteMainWindow(QMainWindow):
         clamped = max(0.5, min(2.0, round(float(level), 2)))
         self.web_view.setZoomFactor(clamped)
         self.settings.setValue("zoom_factor", clamped)
+        self.eval_js(
+            f"if(typeof window.waliteSyncZoomDisplay==='function') window.waliteSyncZoomDisplay({clamped});"
+        )
 
     def zoom_in(self):
         self.set_zoom_level(self.web_view.zoomFactor() + 0.1)
@@ -1279,9 +1314,11 @@ class WaLiteMainWindow(QMainWindow):
 
     def _on_tray_toggle_desktop_install(self):
         if is_desktop_installed():
+            self.settings.setValue("desktop_shortcut_optout", True)
             uninstall_desktop_integration()
             msg = "Entri menu aplikasi WaLite telah dihapus (data sesi tetap aman)."
         else:
+            self.settings.setValue("desktop_shortcut_optout", False)
             ok = install_desktop_integration()
             msg = "WaLite berhasil dipasang ke Menu Aplikasi Linux!" if ok else "Gagal memasang ke Menu Aplikasi."
         self.desktop_install_action.setText(self._desktop_install_label())

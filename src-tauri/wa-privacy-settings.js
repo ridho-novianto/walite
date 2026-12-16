@@ -274,6 +274,24 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
     isLocked = true;
     showLockOverlay();
   }
+  window.waliteTriggerLock = triggerScreenLock;
+
+  function togglePrivacyMaster() {
+    state.overall = !state.overall;
+    updateHtmlClasses();
+    saveState();
+    const sw = document.getElementById('sw-overall');
+    if (sw) {
+      sw.checked = !!state.overall;
+      const span = sw.nextElementSibling;
+      if (span) {
+        span.style.background = state.overall ? '#00a884' : '#374248';
+        const dot = span.firstElementChild;
+        if (dot) dot.style.transform = state.overall ? 'translateX(18px)' : 'none';
+      }
+    }
+  }
+  window.waliteTogglePrivacy = togglePrivacyMaster;
 
   function showLockOverlay() {
     if (lockOverlayEl && lockOverlayEl.parentNode) lockOverlayEl.parentNode.removeChild(lockOverlayEl);
@@ -594,6 +612,17 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
     }
   }
   window.waliteToggleCompactChat = toggleCompactChat;
+
+  let updateCheckTimeout = null;
+  function syncZoomDisplay(level) {
+    currentZoom = Math.min(2.0, Math.max(0.5, Math.round(level * 100) / 100));
+    localStorage.setItem(ZOOM_KEY, String(currentZoom));
+    const lbl = document.getElementById('val-zoom');
+    if (lbl) lbl.textContent = Math.round(currentZoom * 100) + '%';
+    const slider = document.getElementById('wl-zoom-slider');
+    if (slider) slider.value = String(Math.round(currentZoom * 100));
+  }
+  window.waliteSyncZoomDisplay = syncZoomDisplay;
 
   let currentZoom = parseFloat(localStorage.getItem(ZOOM_KEY)) || 1.0;
   function applyZoom(level) {
@@ -1030,6 +1059,18 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
             const stEl = document.getElementById('wl-update-status');
             if (stEl) { stEl.style.color = '#8696a0'; stEl.textContent = 'Memeriksa pembaruan...'; }
             chkBtn.disabled = true;
+            chkBtn.style.opacity = '0.6';
+            if (updateCheckTimeout) clearTimeout(updateCheckTimeout);
+            updateCheckTimeout = setTimeout(() => {
+              updateCheckTimeout = null;
+              const b = document.getElementById('btn-check-update');
+              if (b) { b.disabled = false; b.style.opacity = '1'; }
+              const s = document.getElementById('wl-update-status');
+              if (s && s.textContent === 'Memeriksa pembaruan...') {
+                s.style.color = '#f15c6d';
+                s.textContent = 'Waktu tunggu habis. Coba lagi atau cek GitHub Releases.';
+              }
+            }, 16000);
             if (typeof window.dispatchWaliteAction === 'function') {
               window.dispatchWaliteAction('check-update', { manual: 'true' });
             }
@@ -1295,8 +1336,9 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
 
   window.__walite_on_update_result = function (res) {
     try {
+      if (updateCheckTimeout) { clearTimeout(updateCheckTimeout); updateCheckTimeout = null; }
       const btn = document.getElementById('btn-check-update');
-      if (btn) btn.disabled = false;
+      if (btn) { btn.disabled = false; btn.style.opacity = '1'; }
       const stEl = document.getElementById('wl-update-status');
       if (!res || !res.ok) {
         if (stEl) { stEl.style.color = '#f15c6d'; stEl.textContent = (res && res.error) || 'Gagal memeriksa pembaruan.'; }
