@@ -17,6 +17,7 @@ Key Features:
   for ~/.local/share/applications, XDG autostart, and atomic AppImage self-updater.
 """
 
+import datetime
 import json
 import os
 import re
@@ -37,7 +38,7 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 APP_ID = "id.my.vianto06.walite"
 APP_NAME = "WaLite"
-APP_VERSION = "0.2.2"
+APP_VERSION = "0.2.3"
 TARGET_URL = "https://web.whatsapp.com"
 GITHUB_RELEASES_API = "https://api.github.com/repos/ridho-novianto/walite/releases/latest"
 GITHUB_RELEASES_HTML = "https://github.com/ridho-novianto/walite/releases/latest"
@@ -427,6 +428,49 @@ def detect_incoming_call_label(title: str, body: str, tag: str) -> str | None:
     if "suara" in body_lower or "voice" in body_lower:
         return "Panggilan Suara Masuk"
     return "Panggilan WhatsApp Masuk"
+
+
+_DOWNLOAD_CATEGORIES = {
+    "Gambar": {
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "svg", "ico",
+        "heic", "heif", "avif", "tif", "tiff", "jfif",
+    },
+    "Dokumen": {
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "odt", "ods", "odp", "txt", "rtf", "csv", "md", "json",
+        "xml", "epub", "pages", "numbers", "key",
+    },
+    "Video": {
+        "mp4", "mkv", "mov", "avi", "webm", "wmv", "flv", "m4v",
+        "3gp", "mpeg", "mpg", "ts",
+    },
+    "Audio": {
+        "mp3", "wav", "ogg", "opus", "m4a", "aac", "flac", "wma",
+        "amr", "mid", "midi",
+    },
+    "Arsip": {
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz", "iso", "cab",
+    },
+}
+_ID_DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+
+
+def classify_download_category(filename: str) -> str:
+    ext = Path(filename or "").suffix.lstrip(".").lower()
+    for category, exts in _DOWNLOAD_CATEGORIES.items():
+        if ext in exts:
+            return category
+    return "Lainnya"
+
+
+def format_local_date_folder() -> str:
+    now = datetime.datetime.now()
+    day_name = _ID_DAYS[now.weekday()]
+    return f"{now.strftime('%Y-%m-%d')} ({day_name})"
+
+
+def build_organized_download_dir(base_downloads: Path, filename: str) -> Path:
+    return base_downloads / "WaLite" / classify_download_category(filename) / format_local_date_folder()
 
 
 def get_unique_download_path(directory: Path, filename: str) -> Path:
@@ -1356,9 +1400,16 @@ class WaLiteMainWindow(QMainWindow):
     def _handle_download_requested(self, download: QWebEngineDownloadRequest):
         dl_dir_str = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DownloadLocation)
         dl_dir = Path(dl_dir_str) if dl_dir_str else (Path.home() / "Downloads")
-        dl_dir.mkdir(parents=True, exist_ok=True)
+        suggested = download.suggestedFileName()
+        organized_dir = build_organized_download_dir(dl_dir, suggested)
+        try:
+            organized_dir.mkdir(parents=True, exist_ok=True)
+            target_dir = organized_dir
+        except OSError:
+            dl_dir.mkdir(parents=True, exist_ok=True)
+            target_dir = dl_dir
 
-        target_path = get_unique_download_path(dl_dir, download.suggestedFileName())
+        target_path = get_unique_download_path(target_dir, suggested)
         download.setDownloadDirectory(str(target_path.parent))
         download.setDownloadFileName(target_path.name)
 

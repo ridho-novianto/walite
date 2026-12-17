@@ -1912,13 +1912,28 @@
       sizeEl.style.cssText = 'color:#8696a0;font-size:11px;';
       sizeEl.textContent = formatDownloadBytes(fileSizeBytes);
       infoEl.append(nameEl, sizeEl);
+
+      if (filePath) {
+        const normPath = String(filePath).replace(/\//g, '\\');
+        const idx = normPath.toLowerCase().lastIndexOf('\\walite\\');
+        const relDir = idx >= 0
+          ? normPath.slice(idx + 1, normPath.lastIndexOf('\\'))
+          : normPath.slice(0, Math.max(0, normPath.lastIndexOf('\\')));
+        if (relDir) {
+          const dirEl = document.createElement('div');
+          dirEl.style.cssText = 'color:#00a884;font-size:10.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px;';
+          dirEl.textContent = relDir;
+          dirEl.title = filePath;
+          infoEl.appendChild(dirEl);
+        }
+      }
       fileBox.append(createDownloadBadge(fileName || 'Berkas'), infoEl);
       card.appendChild(fileBox);
 
       const statusEl = document.createElement('div');
       statusEl.id = 'walite-dl-status';
       statusEl.style.cssText = 'font-size:12px;min-height:18px;margin-bottom:12px;color:#8696a0;';
-      statusEl.textContent = 'Pilih tindakan untuk berkas ini:';
+      statusEl.textContent = 'Berkas otomatis dirapikan di folder WaLite:';
       card.appendChild(statusEl);
 
       const actions = document.createElement('div');
@@ -1936,10 +1951,13 @@
       };
       actions.appendChild(btnSave);
 
+      const secondaryRow = document.createElement('div');
+      secondaryRow.style.cssText = 'display:flex;gap:8px;';
+
       const btnOpen = document.createElement('button');
       btnOpen.type = 'button';
-      btnOpen.style.cssText = 'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#e9edef;border-radius:8px;padding:9px 16px;display:flex;align-items:center;justify-content:center;gap:10px;font-size:13px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s;';
-      btnOpen.append(createDlActionSvg('open'), document.createTextNode('Buka Langsung'));
+      btnOpen.style.cssText = 'flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#e9edef;border-radius:8px;padding:9px 12px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s;';
+      btnOpen.append(createDlActionSvg('open'), document.createTextNode('Buka Berkas'));
       btnOpen.onmouseenter = () => { btnOpen.style.background = 'rgba(255,255,255,0.1)'; btnOpen.style.borderColor = 'rgba(255,255,255,0.2)'; };
       btnOpen.onmouseleave = () => { btnOpen.style.background = 'rgba(255,255,255,0.06)'; btnOpen.style.borderColor = 'rgba(255,255,255,0.12)'; };
       btnOpen.onclick = () => {
@@ -1947,7 +1965,21 @@
         dispatchWaliteAction('open-file', { path: filePath });
         setTimeout(dismiss, 350);
       };
-      actions.appendChild(btnOpen);
+
+      const btnFolder = document.createElement('button');
+      btnFolder.type = 'button';
+      btnFolder.style.cssText = 'flex:1;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);color:#e9edef;border-radius:8px;padding:9px 12px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:12.5px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s;';
+      btnFolder.textContent = 'Buka Folder';
+      btnFolder.onmouseenter = () => { btnFolder.style.background = 'rgba(255,255,255,0.1)'; btnFolder.style.borderColor = 'rgba(255,255,255,0.2)'; };
+      btnFolder.onmouseleave = () => { btnFolder.style.background = 'rgba(255,255,255,0.06)'; btnFolder.style.borderColor = 'rgba(255,255,255,0.12)'; };
+      btnFolder.onclick = () => {
+        statusEl.textContent = 'Membuka folder WaLite...';
+        dispatchWaliteAction('open-folder', { path: filePath });
+        setTimeout(dismiss, 350);
+      };
+
+      secondaryRow.append(btnOpen, btnFolder);
+      actions.appendChild(secondaryRow);
 
       const btnCancel = document.createElement('button');
       btnCancel.type = 'button';

@@ -1662,6 +1662,127 @@ fn is_allowed_internal_url(url: &Url) -> bool {
     false
 }
 
+fn classify_download_category(file_name: &str) -> &'static str {
+    let ext = std::path::Path::new(file_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "svg" | "ico" | "heic" | "heif"
+        | "avif" | "tif" | "tiff" | "jfif" => "Gambar",
+        "pdf" | "doc" | "docx" | "xls" | "xlsx" | "ppt" | "pptx" | "odt" | "ods" | "odp"
+        | "txt" | "rtf" | "csv" | "md" | "json" | "xml" | "epub" | "pages" | "numbers" | "key" => {
+            "Dokumen"
+        }
+        "mp4" | "mkv" | "mov" | "avi" | "webm" | "wmv" | "flv" | "m4v" | "3gp" | "mpeg" | "mpg"
+        | "ts" => "Video",
+        "mp3" | "wav" | "ogg" | "opus" | "m4a" | "aac" | "flac" | "wma" | "amr" | "mid"
+        | "midi" => "Audio",
+        "zip" | "rar" | "7z" | "tar" | "gz" | "bz2" | "xz" | "tgz" | "iso" | "cab" => "Arsip",
+        _ => "Lainnya",
+    }
+}
+
+fn indonesian_day_name(sunday_zero_dow: u16) -> &'static str {
+    match sunday_zero_dow % 7 {
+        0 => "Minggu",
+        1 => "Senin",
+        2 => "Selasa",
+        3 => "Rabu",
+        4 => "Kamis",
+        5 => "Jumat",
+        _ => "Sabtu",
+    }
+}
+
+fn format_local_date_folder() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        #[allow(non_snake_case)]
+        struct SYSTEMTIME {
+            wYear: u16,
+            wMonth: u16,
+            wDayOfWeek: u16,
+            wDay: u16,
+            wHour: u16,
+            wMinute: u16,
+            wSecond: u16,
+            wMilliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lpSystemTime: *mut SYSTEMTIME);
+        }
+        let mut st = SYSTEMTIME {
+            wYear: 2026,
+            wMonth: 1,
+            wDayOfWeek: 0,
+            wDay: 1,
+            wHour: 0,
+            wMinute: 0,
+            wSecond: 0,
+            wMilliseconds: 0,
+        };
+        unsafe {
+            GetLocalTime(&mut st);
+        }
+        format!(
+            "{:04}-{:02}-{:02} ({})",
+            st.wYear,
+            st.wMonth,
+            st.wDay,
+            indonesian_day_name(st.wDayOfWeek)
+        )
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        #[repr(C)]
+        struct Tm {
+            tm_sec: i32,
+            tm_min: i32,
+            tm_hour: i32,
+            tm_mday: i32,
+            tm_mon: i32,
+            tm_year: i32,
+            tm_wday: i32,
+            tm_yday: i32,
+            tm_isdst: i32,
+            tm_gmtoff: isize,
+            tm_zone: *const i8,
+        }
+        extern "C" {
+            fn time(t: *mut isize) -> isize;
+            fn localtime_r(timep: *const isize, result: *mut Tm) -> *mut Tm;
+        }
+        unsafe {
+            let now = time(std::ptr::null_mut());
+            let mut tm: Tm = std::mem::zeroed();
+            if !localtime_r(&now, &mut tm).is_null() {
+                let year = tm.tm_year + 1900;
+                let month = tm.tm_mon + 1;
+                let day = tm.tm_mday;
+                let wday = (tm.tm_wday.rem_euclid(7)) as u16;
+                return format!(
+                    "{:04}-{:02}-{:02} ({})",
+                    year,
+                    month,
+                    day,
+                    indonesian_day_name(wday)
+                );
+            }
+        }
+        "Unduhan".to_string()
+    }
+}
+
+fn build_organized_download_dir(base_downloads: &std::path::Path, file_name: &str) -> PathBuf {
+    let category = classify_download_category(file_name);
+    let date_folder = format_local_date_folder();
+    base_downloads.join("WaLite").join(category).join(date_folder)
+}
+
 fn get_unique_download_path(dir: &std::path::Path, file_name: &str) -> PathBuf {
     let mut target = dir.join(file_name);
     if !target.exists() {
@@ -2243,9 +2364,10 @@ fn download_and_install_update(app: &tauri::AppHandle) {
                     inst_esc
                 )
             } else {
-                // /S = silent install, /R = Tauri NSIS native relaunch after update
+                // Run silent /S without /R so -Wait finishes cleanly when NSIS exits,
+                // then launch WaLite as an independent top-level process below.
                 format!(
-                    "Start-Process -FilePath '{}' -ArgumentList '/S','/R' -Wait",
+                    "Start-Process -FilePath '{}' -ArgumentList '/S' -Wait",
                     inst_esc
                 )
             };
@@ -2254,13 +2376,11 @@ fn download_and_install_update(app: &tauri::AppHandle) {
                     "try {{ Wait-Process -Id {pid} -Timeout 12 -ErrorAction SilentlyContinue }} catch {{}}; ",
                     "Start-Sleep -Milliseconds 600; ",
                     "{install_cmd}; ",
-                    "Start-Sleep -Milliseconds 1500; ",
-                    "if (-not (Get-Process -Name 'walite' -ErrorAction SilentlyContinue)) {{ ",
-                    "  $target = $null; ",
-                    "  if ('{nsis_exe}' -ne '' -and (Test-Path -LiteralPath '{nsis_exe}')) {{ $target = '{nsis_exe}' }} ",
-                    "  elseif ('{cur_exe}' -ne '' -and (Test-Path -LiteralPath '{cur_exe}')) {{ $target = '{cur_exe}' }}; ",
-                    "  if ($target) {{ Start-Process -FilePath $target }} ",
-                    "}}; ",
+                    "Start-Sleep -Milliseconds 600; ",
+                    "$target = $null; ",
+                    "if ('{nsis_exe}' -ne '' -and (Test-Path -LiteralPath '{nsis_exe}')) {{ $target = '{nsis_exe}' }} ",
+                    "elseif ('{cur_exe}' -ne '' -and (Test-Path -LiteralPath '{cur_exe}')) {{ $target = '{cur_exe}' }}; ",
+                    "if ($target -and -not (Get-Process -Name 'walite' -ErrorAction SilentlyContinue)) {{ Start-Process -FilePath $target }}; ",
                     "Remove-Item -LiteralPath '{inst}' -Force -ErrorAction SilentlyContinue"
                 ),
                 pid = pid,
@@ -2796,6 +2916,26 @@ fn test_semver_comparison() {
 fn test_encode_ps_utf16_base64() {
     // "OK" in UTF-16LE is [0x4F, 0x00, 0x4B, 0x00] -> Base64 "TwBLAA=="
     assert_eq!(encode_ps_utf16_base64("OK"), "TwBLAA==");
+}
+
+#[test]
+fn test_organized_download_structure() {
+    assert_eq!(classify_download_category("foto.JPG"), "Gambar");
+    assert_eq!(classify_download_category("stiker.webp"), "Gambar");
+    assert_eq!(classify_download_category("laporan.pdf"), "Dokumen");
+    assert_eq!(classify_download_category("rekap.xlsx"), "Dokumen");
+    assert_eq!(classify_download_category("clip.mp4"), "Video");
+    assert_eq!(classify_download_category("vn.opus"), "Audio");
+    assert_eq!(classify_download_category("materi.zip"), "Arsip");
+    assert_eq!(classify_download_category("mystery.dat"), "Lainnya");
+
+    let date_folder = format_local_date_folder();
+    assert!(date_folder.len() >= 18);
+    assert!(date_folder.contains('(') && date_folder.ends_with(')'));
+
+    let base = std::path::Path::new("Downloads");
+    let org = build_organized_download_dir(base, "tugas.pdf");
+    assert!(org.starts_with(base.join("WaLite").join("Dokumen")));
 }
 
 #[test]
@@ -3387,7 +3527,13 @@ fn main() {
                                     })
                             });
 
-                        let fallback_path = get_unique_download_path(&dl_dir, &file_name);
+                        let organized_dir = build_organized_download_dir(&dl_dir, &file_name);
+                        let target_dir = if std::fs::create_dir_all(&organized_dir).is_ok() {
+                            organized_dir
+                        } else {
+                            dl_dir
+                        };
+                        let fallback_path = get_unique_download_path(&target_dir, &file_name);
                         *LAST_CHOSEN_DOWNLOAD_PATH.lock().unwrap() = Some(fallback_path.clone());
                         *destination = fallback_path;
                         true

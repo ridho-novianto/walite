@@ -5,6 +5,21 @@ All notable changes to WaLite will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.3] - 2026-12-17
+
+> **Release Channel:** Stable (Windows Tauri v2 + Universal Linux Chromium AppImage)  
+> **Target Platform:** Windows 10/11 (`.exe` NSIS & `.msi`) & Linux x86_64 Universal `.AppImage`
+
+### Added
+* **Pengelompokan Folder Unduhan Otomatis (`Downloads/WaLite/<Kategori>/<YYYY-MM-DD (Hari)>/`):**
+  * Unduhan di Windows & Linux kini otomatis dirapikan ke dalam folder `Downloads/WaLite/` dan dipisah berdasarkan jenis berkas (`Gambar`, `Dokumen`, `Video`, `Audio`, `Arsip`, `Lainnya`) serta subfolder hari dan tanggal lokal (contoh: `2026-12-17 (Kamis)`).
+  * Modal **Unduh Berkas** kini menampilkan lokasi folder relatif WaLite dan tombol cepat **Buka Berkas** serta **Buka Folder**.
+
+### Fixed
+* **Auto-Update Tanpa Popup Berulang Tiap Login & Relaunch Windows Bersih:**
+  * Tidak lagi menampilkan popup versi/pembaruan saat login bila sudah versi terbaru atau bila pengguna memilih **Nanti** untuk versi yang sama (`dismissedUpdateVersion`); popup hanya tampil ketika pembaruan baru tersedia/berjalan atau saat dicek manual di `Ctrl+H`.
+  * Windows NSIS dijalankan dengan `/S -Wait` lalu membuka ulang `%LOCALAPPDATA%\WaLite\walite.exe` sebagai proses independen dan langsung menghapus installer sementara di `%TEMP%` tanpa hang.
+
 ## [0.2.2] - 2026-12-16
 
 > **Release Channel:** Stable (Windows Tauri v2 + Universal Linux Chromium AppImage)  

@@ -31,6 +31,7 @@
     openInAppPdf: false,
     autoStart: false,
     autoUpdate: true,
+    dismissedUpdateVersion: null,
     quickReply: true,
     notifShowName: true,
     notifShowPreview: true,
@@ -1278,7 +1279,13 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
       const btnLater = document.createElement('button');
       btnLater.className = 'wl-modal-btn wl-modal-btn-cancel';
       btnLater.textContent = 'Nanti';
-      btnLater.onclick = dismiss;
+      btnLater.onclick = () => {
+        if (res && res.latestVersion) {
+          state.dismissedUpdateVersion = res.latestVersion;
+          saveState();
+        }
+        dismiss();
+      };
 
       const btnDisableAuto = document.createElement('button');
       btnDisableAuto.className = 'wl-modal-btn wl-modal-btn-cancel';
@@ -1312,15 +1319,15 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
       btnNow.onclick = startInstall;
 
       if (state.autoUpdate !== false && !res.manual && res.downloadUrl) {
-        let secs = 6;
+        let secs = 3;
         statusLine.style.color = '#00a884';
-        statusLine.textContent = `Auto-Update: memasang pembaruan dalam ${secs} detik...`;
+        statusLine.textContent = `Memperbarui WaLite otomatis dalam ${secs} detik...`;
         autoUpdateCountdownTimer = setInterval(() => {
           secs--;
           if (secs <= 0) {
             startInstall();
           } else {
-            statusLine.textContent = `Auto-Update: memasang pembaruan dalam ${secs} detik...`;
+            statusLine.textContent = `Memperbarui WaLite otomatis dalam ${secs} detik...`;
           }
         }, 1000);
         actions.append(btnDisableAuto, btnLater, btnNow);
@@ -1346,9 +1353,16 @@ html.wl-overall-active.wl-blur-input #main footer :is([contenteditable="true"], 
       }
       if (res.hasUpdate) {
         if (stEl) { stEl.style.color = '#00a884'; stEl.textContent = `Tersedia versi baru: ${res.latestVersion}`; }
-        showUpdateModal(res);
+        // Only show update popup when an actual newer version exists AND hasn't been dismissed for this version (unless checked manually)
+        if (res.manual || state.dismissedUpdateVersion !== res.latestVersion) {
+          showUpdateModal(res);
+        }
       } else {
-        if (stEl) { stEl.style.color = '#00a884'; stEl.textContent = `Sudah versi terbaru (v${res.currentVersion || '0.2.0'})`; }
+        if (state.dismissedUpdateVersion) {
+          state.dismissedUpdateVersion = null;
+          saveState();
+        }
+        if (stEl) { stEl.style.color = '#00a884'; stEl.textContent = `Sudah versi terbaru (v${res.currentVersion || window.__WALITE_VERSION__ || '0.2.2'})`; }
       }
     } catch (_) {}
   };
